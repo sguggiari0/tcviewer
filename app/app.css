@@ -119,3 +119,17 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 .fd-dir::before, .fd-link::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 13'><path fill='%23dcb862' d='M0 2A1.5 1.5 0 0 1 1.5.5h4.2l1.6 1.8h7.2A1.5 1.5 0 0 1 16 3.8V11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 0 11z'/></svg>"); }
 .fd-link::before { opacity: .5; }
 .fd-file::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 13'><path fill='none' stroke='%23909088' d='M4.5.5h4.8l2.2 2.3v9.7h-7z M9.3.5v2.3h2.2'/></svg>"); }
+
+/* --- audio and video: the browser engine's own player ---------------------------------- */
+#media { display: flex; flex-direction: column; align-items: flex-start; overflow: hidden; outline: none; font: 9pt "Segoe UI", system-ui, sans-serif; }
+#media video { flex: none; display: block; background: #000; }
+#media.audio { padding: 18px; box-sizing: border-box; }
+#media.audio #player { align-self: stretch; }
+#media.audio audio { display: block; width: min(100%, 520px); margin-top: 14px; }
+#md-title { font-size: 15pt; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+#md-tags { margin-top: 3px; color: var(--dim); user-select: text; }
+#md-title:empty, #md-tags:empty { display: none; }
+
+/* --- documents: a PDF or an HTML page, in a frame -------------------------------------- */
+#document iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+:root.dark #media audio, :root.dark #media video { color-scheme: dark; }   /* dark controls on a dark theme */

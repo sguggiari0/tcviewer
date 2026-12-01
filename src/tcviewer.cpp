@@ -15,6 +15,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <propsys.h>
+#include <propvarutil.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -41,11 +43,16 @@ namespace {
 const wchar_t kOrigin[] = L"https://tcv.example/";
 const wchar_t kAppUrl[] = L"https://tcv.example/app/index.html";
 const wchar_t kHostClass[] = L"TCViewerHost";
+// Audio and video are not served by the plugin: the browser streams them itself (with seeking,
+// and without reading a file into memory) from host names that are mapped to the drives:
+// c.drive.tcv.example is C:\. The mapping has to exist before the page is loaded, so it is made
+// for every drive there is when a view is created; the page is told which ("drives" in init)
+// and takes anything else, such as network paths, from /file/.
+const wchar_t kDriveHost[] = L"?.drive.tcv.example";
 
 // Extensions offered to Total Commander by default. TC stores the resulting detect
 // string in wincmd.ini, where it can be edited (Configuration > Plugins > Lister).
 // Most important first: the string is cut off where TC's buffer (2 KB) ends.
-// Not in the list on purpose: HTML, which is to get a rendered view of its own.
 const char* const kExtensions[] = {
     // text
     "TXT", "LOG", "TODO", "MD", "MARKDOWN",
@@ -60,6 +67,9 @@ const char* const kExtensions[] = {
     "CSV", "TSV", "JSON", "JSONC", "JSON5", "JSONL", "NDJSON", "YAML", "YML", "TOML",
     "XML", "XSD", "XSL", "XSLT", "PLIST", "INI", "CFG", "CONF", "PROPERTIES", "ENV",
     "EDITORCONFIG", "GITIGNORE", "GITATTRIBUTES",
+    // audio, video, documents
+    "MP3", "WAV", "FLAC", "OGG", "OGA", "OPUS", "M4A", "AAC", "WEBA",
+    "MP4", "M4V", "WEBM", "MOV", "MKV", "OGV", "PDF", "HTML", "HTM", "XHTML",
     // other widely used languages
     "CS", "JAVA", "KT", "KTS", "GO", "RS", "SWIFT", "DART", "RB", "PHP", "PL", "PM",
     "SH", "BASH", "ZSH", "FISH", "SQL", "R", "JL", "SCALA", "GROOVY", "GRADLE", "M", "MM",
@@ -213,6 +223,7 @@ struct View {
     bool crashed = false;      // the renderer died while showing `file`
     bool retried = false;
     bool sentDark = false;     // Total Commander's dark mode as last told to the page
+    std::wstring drives;       // letters of the drives that are mapped to host names for streaming
     std::wstring file;
     ULONGLONG size = 0;        // of `file`, in bytes
     int flags = 0;
@@ -271,6 +282,7 @@ void SendInit(View& v) {
     GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, timeFormat, ARRAYSIZE(timeFormat));
     PostJson(v, L"{\"type\":\"init\",\"theme\":" + Json(c.theme) + L",\"fontFamily\":" + Json(c.fontFamily) +
                     L",\"dateFormat\":" + Json(dateFormat) + L",\"timeFormat\":" + Json(timeFormat) +
+                    L",\"drives\":" + Json(v.drives) +
                     L",\"background\":" + Json(fromPanel ? TcColor(dark, L"BackColor") : c.background) +
                     L",\"statusBackground\":" + Json(dark ? TcColor(true, L"DarkBackground") : L"") +
                     L",\"statusForeground\":" + Json(dark ? TcColor(true, L"DarkForeground") : L"") +
@@ -307,6 +319,7 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   png/<path>     an image file converted to PNG (for formats the browser cannot decode)
 //   list/<path>    what is directly in a folder, as JSON
 //   totals/<path>  the number and size of all files below a folder, as JSON
+//   media/<path>   details of an audio or video file, as JSON
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
 struct Target {
     std::wstring route, path;
@@ -323,7 +336,7 @@ Target ParseUrl(const std::wstring& url) {
     std::wstring route = p.substr(0, slash);
     p.erase(0, slash + 1);
     if (route == L"app") return {route, g_dir + L"app\\" + p};
-    if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals") return {};
+    if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media") return {};
     if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
     if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p};   // from "C:\" on
     return {};
@@ -337,6 +350,13 @@ const wchar_t* MimeType(const std::wstring& path) {
         {L".jpeg", L"image/jpeg"}, {L".jfif", L"image/jpeg"}, {L".gif", L"image/gif"},
         {L".webp", L"image/webp"}, {L".avif", L"image/avif"}, {L".bmp", L"image/bmp"},
         {L".ico", L"image/x-icon"},
+        {L".htm", L"text/html; charset=utf-8"}, {L".xhtml", L"application/xhtml+xml"}, {L".pdf", L"application/pdf"},
+        {L".json", L"application/json"}, {L".txt", L"text/plain"}, {L".woff", L"font/woff"}, {L".woff2", L"font/woff2"},
+        {L".ttf", L"font/ttf"}, {L".otf", L"font/otf"},
+        {L".mp3", L"audio/mpeg"}, {L".wav", L"audio/wav"}, {L".flac", L"audio/flac"}, {L".ogg", L"audio/ogg"},
+        {L".oga", L"audio/ogg"}, {L".opus", L"audio/ogg"}, {L".m4a", L"audio/mp4"}, {L".aac", L"audio/aac"},
+        {L".weba", L"audio/webm"}, {L".mp4", L"video/mp4"}, {L".m4v", L"video/mp4"}, {L".webm", L"video/webm"},
+        {L".mov", L"video/quicktime"}, {L".mkv", L"video/x-matroska"}, {L".ogv", L"video/ogg"},
     };
     const wchar_t* ext = PathFindExtensionW(path.c_str());
     for (const auto& t : kTypes)
@@ -405,6 +425,36 @@ bool ConvertToPng(const std::wstring& path, std::string& png) {
     png.assign(data, (size_t)stat.cbSize.QuadPart);
     GlobalUnlock(memory);
     return true;
+}
+
+// --- audio and video -----------------------------------------------------------
+
+// What Windows knows about a media file (duration, dimensions, bit rates, tags), as JSON: the
+// values of some properties of its property system, as text. "" if it knows nothing.
+std::string MediaInfo(const std::wstring& path) {
+    static const wchar_t* const kProperties[] = {
+        L"System.Media.Duration",       L"System.Video.FrameWidth",  L"System.Video.FrameHeight",
+        L"System.Video.FrameRate",      L"System.Video.TotalBitrate", L"System.Audio.EncodingBitrate",
+        L"System.Audio.SampleRate",     L"System.Audio.ChannelCount", L"System.Title",
+        L"System.Music.Artist",         L"System.Music.AlbumTitle",  L"System.Media.Year",
+        L"System.Music.Genre",          L"System.Music.TrackNumber",
+    };
+    ComPtr<IPropertyStore> store;
+    if (FAILED(SHGetPropertyStoreFromParsingName(path.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store)))) return "";
+    std::wstring json = L"{";
+    for (const wchar_t* name : kProperties) {
+        PROPERTYKEY key;
+        PROPVARIANT value;
+        PWSTR text = nullptr;
+        PropVariantInit(&value);
+        if (SUCCEEDED(PSGetPropertyKeyFromName(name, &key)) && SUCCEEDED(store->GetValue(key, &value)) && value.vt != VT_EMPTY &&
+            SUCCEEDED(PropVariantToStringAlloc(value, &text))) {
+            json += (json.size() > 1 ? L"," : L"") + Json(name) + L":" + Json(text);
+            CoTaskMemFree(text);
+        }
+        PropVariantClear(&value);
+    }
+    return json.size() > 1 ? Utf8(json + L"}") : "";
 }
 
 // --- folders -------------------------------------------------------------------
@@ -504,9 +554,11 @@ struct Job {
 
 DWORD WINAPI JobThread(void* param) {
     Job* job = (Job*)param;
-    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (job->target.route == L"png")
         ConvertToPng(job->target.path, job->body);
+    else if (job->target.route == L"media")
+        job->body = MediaInfo(job->target.path);
     else if (job->target.route == L"list")
         job->body = ListFolder(job->target.path);
     else
@@ -531,7 +583,7 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
     Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
 
-    if (target.route == L"png" || target.route == L"list" || target.route == L"totals") {
+    if (target.route == L"png" || target.route == L"list" || target.route == L"totals" || target.route == L"media") {
         Job* job = new Job{target, v.epoch, v.epoch->load(), {}, v.env, args, nullptr};
         HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, JobThread, job, 0, nullptr) : nullptr;
         if (thread)
@@ -550,6 +602,14 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
         type = MimeType(target.path);
     }
     Respond(v.env.Get(), args, body.Get(), type);
+}
+
+// Whether a URL is the app's, a mapped drive's, or an empty frame's.
+bool IsLocalUrl(const wchar_t* uri) {
+    const size_t host = ARRAYSIZE(kDriveHost) - 2;   // without the letter
+    return !wcsncmp(uri, kOrigin, ARRAYSIZE(kOrigin) - 1) || !wcsncmp(uri, L"about:", 6) ||
+           (!wcsncmp(uri, L"https://", 8) && uri[8] >= L'a' && uri[8] <= L'z' && !wcsncmp(uri + 9, kDriveHost + 1, host) &&
+            uri[9 + host] == L'/');
 }
 
 // --- view lifecycle ----------------------------------------------------------
@@ -715,6 +775,24 @@ void OnControllerCreated(const ViewPtr& v, HRESULT hr, ICoreWebView2Controller* 
                 CoTaskMemFree(msg);
                 return S_OK;
             }).Get(), &token);
+    // Documents are shown in frames. A frame may go to other local content (a link from one
+    // local page to another); a web link the user clicks opens in the default browser instead.
+    v->web->add_FrameNavigationStarting(
+        MakeCallback<ICoreWebView2NavigationStartingEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                LPWSTR uri = nullptr;
+                BOOL byUser = FALSE;
+                if (SUCCEEDED(args->get_Uri(&uri)) && uri && IsLocalUrl(uri)) {
+                    CoTaskMemFree(uri);
+                    return S_OK;
+                }
+                args->put_Cancel(TRUE);
+                if (uri && SUCCEEDED(args->get_IsUserInitiated(&byUser)) && byUser &&
+                    (!_wcsnicmp(uri, L"https://", 8) || !_wcsnicmp(uri, L"http://", 7) || !_wcsnicmp(uri, L"mailto:", 7)))
+                    ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+                CoTaskMemFree(uri);
+                return S_OK;
+            }).Get(), &token);
     // The page never navigates: links are opened in the default browser by the page's script.
     v->web->add_NavigationStarting(
         MakeCallback<ICoreWebView2NavigationStartingEventHandler>(
@@ -747,6 +825,16 @@ void OnControllerCreated(const ViewPtr& v, HRESULT hr, ICoreWebView2Controller* 
                     return S_OK;
                 }).Get(), &token);
 
+    ComPtr<ICoreWebView2_3> web3;
+    v->drives.clear();
+    if (SUCCEEDED(v->web.As(&web3)))
+        for (wchar_t letter = L'A'; letter <= L'Z'; letter++) {
+            if (!(GetLogicalDrives() & (1u << (letter - L'A')))) continue;
+            std::wstring host = kDriveHost, root = std::wstring(1, letter) + L":\\";
+            host[0] = letter + (L'a' - L'A');
+            if (SUCCEEDED(web3->SetVirtualHostNameToFolderMapping(host.c_str(), root.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS)))
+                v->drives += letter;
+        }
     v->web->Navigate(kAppUrl);
     if (v->host)
         Attach(v, v->host);
@@ -911,6 +999,13 @@ bool HasExtension(const wchar_t* path, std::initializer_list<const wchar_t*> ext
     return false;
 }
 
+bool IsMedia(const wchar_t* path) {
+    // What the browser engine plays. Not AVI: that is left to Total Commander's own player.
+    return HasExtension(path, {L".mp3", L".wav", L".flac", L".ogg", L".oga", L".opus", L".m4a", L".aac", L".weba",
+                               L".mp4", L".m4v", L".webm", L".mov", L".mkv", L".ogv"});
+}
+
+
 // Whether the plugin shows this file: images it can decode, and text, of a reasonable size.
 // Everything else is left to Total Commander's own viewer. Also gives the file's size.
 bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
@@ -936,6 +1031,8 @@ bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
         {{L".ico"}, starts("\0\0\1\0", 4)},           {{L".webp"}, starts("RIFF", 4) && starts("WEBP", 4, 8)},
         {{L".avif"}, starts("ftyp", 4, 4)},           {{L".psd", L".psb"}, starts("8BPS", 4)},
     };
+    if (IsMedia(path)) return true;   // streamed by the browser, so of any size, as is a PDF
+    if (HasExtension(path, {L".pdf"})) return n >= 5 && !memcmp(head, "%PDF-", 5);
     for (const auto& kind : kinds)
         if (HasExtension(path, kind.extensions)) return kind.genuine && *fileSize <= G().cfg.maxImageBytes;
     // Images that need one of Windows' codecs, which may or may not be installed (HEIC).
@@ -1035,7 +1132,7 @@ EXPORT void __stdcall ListGetDetectString(char* detectString, int maxlen) {
     // EXT="": folders (TC gives them no extension, whatever their name) and files without one.
     std::string s = "MULTIMEDIA & (FORCE | EXT=\"\"";
     for (const char* ext : kExtensions) {
-        std::string term = std::string(" | EXT=\"") + ext + "\"";
+        std::string term = std::string("|EXT=\"") + ext + "\"";   // no spaces: the string may be 2 KB at most
         if ((int)(s.size() + term.size() + 1) >= maxlen) break;   // never hand TC half a term
         s += term;
     }

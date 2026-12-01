@@ -15,7 +15,10 @@ set -u
 cd "$(dirname "$0")/.."
 . test/tc-config.sh
 mkdir -p build/tc/files
-cp ${TCV_FILES:-test/preview_samples/text/* test/preview_samples/code/* test/preview_samples/images/*} build/tc/files/
+cp ${TCV_FILES:-test/preview_samples/text/* test/preview_samples/code/* test/preview_samples/images/* test/preview_samples/audio/* test/preview_samples/video/* test/preview_samples/documents/*} build/tc/files/
+# Not the AVI: the plugin leaves it to Total Commander's own player, which would play it aloud.
+# (The plugin's player never starts by itself, so the other audio and video files stay silent.)
+rm -f build/tc/files/sample.avi
 # Folders to look at: one with content, and two whose names look like they had an extension.
 mkdir -p build/tc/files/folder/nested build/tc/files/folder.v2 build/tc/files/.dotfolder
 cp test/samples/*.md test/samples/*.py build/tc/files/folder/

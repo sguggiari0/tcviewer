@@ -12,6 +12,8 @@ files the way Sublime Text does, and images, in Lister (F3) and in the Quick Vie
 | JSON | Re-indented and foldable, or raw |
 | Images (`png`, `jpg`, `gif`, `bmp`, `ico`, `webp`, `avif`, `svg`, `tiff`, `heic`, `psd`) | The picture at 100 %, zoomable; `svg` also as source |
 | Folders | What they contain: totals, and the children by size |
+| Audio, video (`mp3`, `wav`, `flac`, `ogg`, `opus`, `m4a`, `mp4`, `webm`, `mov`, `mkv`) | Player, ready to play |
+| Documents (`pdf`, `html`) | The PDF viewer; the rendered page, or its source |
 
 The status bar switches between the formatted and the raw view (remembered per kind of file)
 and shows size, encoding, line endings and language.
@@ -31,6 +33,18 @@ size of each (a subfolder's is that of everything in it), the largest first once
 counted. Counting happens in the background and stops when you move on; links to other folders
 are listed but not followed.
 
+Audio and video are played by the browser engine's own player. Nothing starts by itself: the
+file is shown ready to play, a video with its first frame at its own size or smaller, to fit.
+The status bar gives the duration, for video the frame size and rate, for audio the sample rate
+and channels, and the bit rate; an audio file is introduced by its tags (title, artist, album,
+year, genre). Played are the formats the engine supports: MP3, WAV, FLAC, Ogg, Opus, AAC / M4A,
+MP4, WebM, QuickTime, Matroska. AVI is left to Total Commander's own player.
+
+A PDF opens in the browser engine's PDF viewer (pages, zoom, search, text selection). An HTML
+file is shown as the page it is, or as its source. HTML files are not trusted: scripts in them
+do not run, and a link to the web opens in your browser rather than in the view. Office
+documents are left to Total Commander.
+
 ## Install
 
 1. In Total Commander, press Enter on `dist/TCViewer.zip` and confirm the installation.
@@ -39,7 +53,8 @@ are listed but not followed.
    above it that also claims `txt`, `md`, `py`, … would win.
 
 Total Commander only sends the plugin the extensions in its *detect string*, shown in that same
-dialog: about 145 by default (the common languages, text formats and image formats, see
+dialog: about 165 by default (the common languages, text, image, audio, video and document
+formats, see
 `kExtensions` in `src/tcviewer.cpp`). Edit it there to add or remove file types; an extension
 without a grammar is shown as plain text. Keep the `MULTIMEDIA` at its start: without it Total
 Commander shows images and `.ts` / `.mts` files itself without asking the plugin. The term
@@ -69,6 +84,7 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 | Ctrl+wheel, Ctrl+Plus / Minus / 0 | Font size (remembered); for an image: zoom, Ctrl+0 = 100 % |
 | Plus / Minus (image) | Zoom in / out |
 | Arrows, PgUp / PgDn, Home / End | Scroll |
+| Space, Left / Right, Up / Down, M (audio, video) | Play / pause, seek 5 s, volume, mute |
 | Ctrl+A, Ctrl+C | Select all, copy |
 | Everything else (N, P, W, 1–8, Esc, Tab, …) | Passed on to Total Commander |
 
@@ -108,12 +124,17 @@ rest with existing libraries:
 | The browser engine itself | PNG, JPEG, GIF, BMP, ICO, WebP, AVIF, SVG |
 | Windows Imaging Component (the codecs installed in Windows), from the plugin | TIFF, HEIC, JPEG XR (converted to PNG on a thread of their own), and the details of every image |
 | [ag-psd](https://github.com/Agamnentzar/ag-psd) | Photoshop files |
+| The browser engine's media player, streaming from host names mapped to the drives | Audio, video |
+| Windows' property system, from the plugin | Details and tags of audio and video files |
+| The browser engine's PDF viewer; a sandboxed frame | PDF; HTML |
 
 Own code on the web side: `app/app.js` (glue), `app/app.css`, and `app/mode-luau.js`, a
 Lua/Luau grammar for Ace (Ace's own knows little more than keywords).
 
 Viewed files are treated as untrusted: Markdown is sanitized, a content security policy only
 lets the app's own scripts run, and the page cannot navigate away; links open in the browser.
+An HTML file is shown in a sandboxed frame, in which scripts do not run and which cannot reach
+the app; the plugin keeps frames from going anywhere but to local content.
 
 ## Build
 
@@ -133,7 +154,7 @@ actions given on the command line (load, next, close, script in the page, screen
     test/run.sh "load:@S\guide.md" "until:tcv.state.loadedId==1" "shot:@B\guide.png" close
 
 `test/corpus.sh` runs every file in `test/samples` and `test/preview_samples` through the
-harness: folders, text, code and images must be shown, everything else (audio, video, archives, Office
+harness: folders, text, code, images, audio, video, PDF and HTML must be shown, everything else (AVI, archives, Office
 files, PDF, and files that are not what their extension says) must be declined so that Total
 Commander shows it itself.
 
@@ -142,7 +163,8 @@ at the end. Your own configuration is only read:
 
 - `test/tc-smoke.sh` opens a sample in the standalone Lister (with a minimal throwaway
   configuration) and passes if the file is shown and a forwarded Esc closes it.
-- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over folders and the text, code
+- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over folders and the text, code,
+  media, document
   and image files of `test/preview_samples` and checks that the plugin showed exactly those in
   its detect string. Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
   crops, pixel colours, the window tree), which is how the colours and the footer were matched.
@@ -153,5 +175,5 @@ at the end. Your own configuration is only read:
 ## Roadmap
 
 Next file types, to be added as further views in `app/` (the host already serves any local
-file to the page): documents (pdf, html), video (mp4, webm), audio (wav, mp3), fonts (ttf),
-3D models (obj, fbx, blend).
+file to the page): fonts (ttf), 3D models (obj, fbx, blend), and possibly Office documents
+and archives, which are in `test/preview_samples` but left to Total Commander so far.

@@ -4,16 +4,20 @@
 #
 #   folders                                                 -> must be shown in the folder view
 #   images (by extension)                                   -> must be shown in the image view
-#   text (a UTF-16 BOM, or no NUL byte in the first 8 KB    -> must be shown
-#         and not a PDF)
-#   anything else (audio, video, archives, documents, ...)  -> must be declined, so that Total
+#   audio and video the browser engine plays                -> must be shown in the player
+#   PDF and HTML                                            -> must be shown as documents
+#   text (a UTF-16 BOM, or no NUL byte in the first 8 KB)   -> must be shown
+#   anything else (AVI, archives, Office files, fonts, ...) -> must be declined, so that Total
 #                                                              Commander shows it itself
+#
+# Nothing is played: the player only gets the file ready.
 #
 # plus a few made-up files that must be declined although their extension is one of ours, and
 # that the page reported no script errors. Prints one line per item.
 cd "$(dirname "$0")/.."
 R="$(pwd -W | tr / '\\')"
 IMAGES='png|apng|jpg|jpeg|jfif|gif|bmp|ico|webp|avif|svg|tif|tiff|heic|heif|jxr|wdp|psd|psb'
+MEDIA='mp3|wav|flac|ogg|oga|opus|m4a|aac|weba|mp4|m4v|webm|mov|mkv|ogv'   # not avi: Total Commander plays that
 
 # Files that are not what their extension says.
 mkdir -p build/corpus
@@ -31,6 +35,10 @@ expected() {
         echo DECLINED
     elif echo "$ext" | grep -qiE "^($IMAGES)$"; then
         echo 'SHOWN "image '
+    elif echo "$ext" | grep -qiE "^($MEDIA)$"; then
+        echo 'SHOWN "media '
+    elif echo "$ext" | grep -qiE "^(pdf|html|htm|xhtml)$"; then
+        echo 'SHOWN "document '
     elif head -c 2 "$f" | od -An -tx1 | grep -qE "ff fe|fe ff"; then
         echo SHOWN
     elif [ "$(head -c 5 "$f" | tr -d '\0')" != "%PDF-" ] && ! head -c 8192 "$f" | grep -qaP '\x00'; then

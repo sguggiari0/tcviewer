@@ -19,11 +19,15 @@ window.addEventListener('error', e => post(`log:error: ${e.message} (${e.filenam
 window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason && e.reason.stack || e.reason}`));
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
-const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image' };
+const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview' };
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
     /^(json|jsonc|json5)$/.test(ext) ? 'json' :
+    /^(html?|xhtml)$/.test(ext) ? 'html' :
+    ext === 'pdf' ? 'pdf' :
+    /^(mp3|wav|flac|ogg|oga|opus|m4a|aac|weba)$/.test(ext) ? 'audio' :
+    /^(mp4|m4v|webm|mov|mkv|ogv)$/.test(ext) ? 'video' :
     /^(png|apng|jpe?g|jfif|gif|bmp|ico|webp|avif|svg|tiff?|heic|heif|jxr|wdp|psd|psb)$/.test(ext) ? 'image' : 'code';
 // The raw text is on offer for every formatted kind that is text: of the images, only SVG.
 const hasRawView = () => state.kind in FORMATTED && (state.kind !== 'image' || state.ext === 'svg');
@@ -42,7 +46,7 @@ const MODE_BY_FENCE = { 'c++': 'c_cpp', 'c#': 'csharp', shell: 'sh', zsh: 'sh', 
 
 const settings = {
     theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252, background: '', backgroundAuto: false, dark: true,
-    statusBackground: '', statusForeground: '', dateFormat: 'yyyy-MM-dd', timeFormat: 'HH:mm',
+    statusBackground: '', statusForeground: '', dateFormat: 'yyyy-MM-dd', timeFormat: 'HH:mm', drives: '',
 };
 const state = {
     id: 0,           // id of the latest load request (0: nothing to show)
@@ -51,7 +55,7 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | folder | message
+    pane: '',        // editor | preview | table | image | folder | media | document | message
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -630,6 +634,115 @@ async function showFolder() {
     });
 }
 
+// --- audio, video and documents ----------------------------------------------
+
+const MEDIA_FORMATS = { m4a: 'AAC', aac: 'AAC', oga: 'Ogg', ogg: 'Ogg', ogv: 'Ogg', opus: 'Opus', mov: 'QuickTime', mkv: 'Matroska', m4v: 'MP4', weba: 'WebM', webm: 'WebM' };
+const formatDuration = seconds => {
+    const s = Math.round(seconds), two = n => String(n).padStart(2, '0');
+    return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+};
+
+// The address the browser streams a file from: the host name its drive is mapped to (see
+// kDriveHost in tcviewer.cpp), which allows seeking and partial reading; for anything else,
+// such as a network path, the plugin (/file/, the whole file at once).
+function streamUrl(path) {
+    const mapped = /^[a-z]:\\/i.test(path) && settings.drives.includes(path[0].toUpperCase());
+    return (mapped ? `https://${path[0].toLowerCase()}.drive.tcv.example/${path.slice(3).split('\\').map(encodeURIComponent).join('/')}` : fileUrl(path)) + '?' + state.id;
+}
+
+const player = () => $('player').firstElementChild;
+
+function closeMedia() {
+    const element = player();
+    if (!element) return;
+    element.pause();
+    element.removeAttribute('src');   // stops the download
+    element.load();
+    $('player').replaceChildren();
+}
+
+// Audio and video are played by the browser engine, in its own player. Nothing plays by
+// itself: the file is shown ready to play. What the engine cannot play, it reports as an error.
+async function showMedia() {
+    const turn = renders, video = state.kind === 'video';
+    const element = document.createElement(video ? 'video' : 'audio');
+    element.controls = true;
+    element.preload = 'metadata';
+    element.volume = Math.min(1, Math.max(0, Number(store.get('media.volume') ?? 1)));
+    element.addEventListener('volumechange', () => store.set('media.volume', String(element.volume)));
+    const ready = new Promise((resolve, reject) => {
+        element.addEventListener('loadedmetadata', resolve, { once: true });
+        element.addEventListener('error', () => reject(new Error('the browser engine cannot play this file')), { once: true });
+    });
+    element.src = streamUrl(state.path);
+    const [details] = await Promise.all([   // what Windows knows about the file: bit rates, tags, ...
+        fetch('/media/' + fileUrl(state.path).slice('/file/'.length) + '?' + state.id).then(response => response.ok ? response.json() : {}).catch(() => ({})),
+        ready,
+    ]);
+    if (turn !== renders) return;
+
+    const number = name => Number(details[name]) || 0;
+    const duration = isFinite(element.duration) ? element.duration : number('System.Media.Duration') / 1e7;
+    // The bit rate Windows reports, unless it cannot be right (for Ogg it gives that of the decoded
+    // sound): then, as when it reports none, the average the file's size amounts to.
+    const average = duration ? state.size * 8 / duration : 0, reported = number(video ? 'System.Video.TotalBitrate' : 'System.Audio.EncodingBitrate');
+    const bitrate = reported && (!average || reported <= average * 1.05) ? reported : average;
+    const channels = number('System.Audio.ChannelCount');
+    state.info = [
+        video && `${element.videoWidth} × ${element.videoHeight}`,
+        formatDuration(duration),
+        video && number('System.Video.FrameRate') && `${+(number('System.Video.FrameRate') / 1000).toFixed(2)} fps`,
+        !video && number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
+        !video && channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
+        bitrate && (bitrate >= 1e6 ? `${(bitrate / 1e6).toFixed(1)} Mbit/s` : `${Math.round(bitrate / 1000)} kbit/s`),
+    ].filter(Boolean).join(', ');
+    // An audio file is introduced by its tags, if it has any.
+    $('md-title').textContent = video ? '' : details['System.Title'] || state.name;
+    $('md-tags').textContent = video ? '' : [details['System.Music.Artist'], details['System.Music.AlbumTitle'], details['System.Media.Year'], details['System.Music.Genre']].filter(Boolean).join('  ·  ');
+    $('media').classList.toggle('audio', !video);
+    show('media');
+    $('player').replaceChildren(element);
+    layoutMedia();
+}
+
+// A video is shown at its own size (one video pixel per screen pixel) or smaller, to fit the view.
+function layoutMedia() {
+    const element = player(), box = $('media'), dpr = window.devicePixelRatio || 1;
+    if (!element || element.tagName !== 'VIDEO' || !element.videoWidth) return;
+    const scale = Math.min(1, box.clientWidth * dpr / element.videoWidth, box.clientHeight * dpr / element.videoHeight);
+    element.style.width = Math.floor(element.videoWidth * scale) / dpr + 'px';
+    element.style.height = Math.floor(element.videoHeight * scale) / dpr + 'px';
+}
+window.addEventListener('resize', layoutMedia);
+
+// Keys for the player, when the view has the focus.
+function mediaKey(key) {
+    const element = player();
+    if (!element) return false;
+    if (key === ' ' || key === 'k') element.paused ? element.play() : element.pause();
+    else if (key === 'arrowleft' || key === 'arrowright') element.currentTime = Math.max(0, Math.min(element.duration || 0, element.currentTime + (key === 'arrowleft' ? -5 : 5)));
+    else if (key === 'arrowup' || key === 'arrowdown') element.volume = Math.max(0, Math.min(1, element.volume + (key === 'arrowup' ? 0.1 : -0.1)));
+    else if (key === 'm') element.muted = !element.muted;
+    else return false;
+    return true;
+}
+
+function closeDocument() {
+    $('document').replaceChildren();
+}
+
+// Documents are shown in a frame: a PDF by the browser engine's own PDF viewer, an HTML file
+// as a page. HTML files are not trusted: their frame is sandboxed, so scripts in them do not
+// run and they cannot reach this page; the plugin keeps the frame from leaving local content.
+function showDocument() {
+    const frame = document.createElement('iframe');
+    if (state.kind === 'html') frame.setAttribute('sandbox', '');
+    frame.src = streamUrl(state.path);
+    state.info = '';
+    show('document');
+    $('document').replaceChildren(frame);   // the document loads in its own time
+}
+
 // --- JSON --------------------------------------------------------------------
 
 // Re-indents JSON by moving whitespace only, so numbers, key order, duplicate keys and
@@ -692,13 +805,15 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'message']) $(id).hidden = id !== pane;
     if (pane !== 'table') closeTable();
     if (pane !== 'preview') $('article').innerHTML = '';
     if (pane !== 'image') closeImage();
     if (pane !== 'folder') closeFolder();
+    if (pane !== 'media') closeMedia();
+    if (pane !== 'document') closeDocument();
     if (pane === 'editor') editor.focus();
-    if (pane === 'preview' || pane === 'image' || pane === 'folder') $(pane).focus({ preventScroll: true });
+    if (pane === 'preview' || pane === 'image' || pane === 'folder' || pane === 'media') $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -746,6 +861,10 @@ async function render() {
     try {
         if (state.kind === 'folder') {
             await showFolder();
+        } else if (state.kind === 'audio' || state.kind === 'video') {
+            await showMedia();
+        } else if (state.kind === 'pdf' || (formatted && state.kind === 'html')) {
+            await showDocument();
         } else if (formatted && state.kind === 'image') {
             await showImage();
         } else {
@@ -758,7 +877,8 @@ async function render() {
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         post('log:' + state.name + ': ' + (e && e.stack || e));
         if (turn !== renders) return;
-        await (state.kind === 'folder' || (state.kind === 'image' && state.ext !== 'svg') ? Promise.reject() : asText()).catch(() => {
+        const text = !['folder', 'audio', 'video', 'pdf'].includes(state.kind) && !(state.kind === 'image' && state.ext !== 'svg');
+        await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
     }
@@ -824,6 +944,7 @@ function updateStatus() {
     $('st-eol').textContent = file ? state.eol : '';
     const mode = state.kind === 'json' ? modelist.modesByName.json : modelist.modesByName[MODE_BY_EXT[state.ext]] || modelist.getModeForPath(state.name);
     $('st-lang').textContent = !file ? '' : state.pane === 'folder' ? 'Folder' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
+        state.pane === 'media' ? MEDIA_FORMATS[state.ext] || state.ext.toUpperCase() : state.pane === 'document' ? (state.kind === 'pdf' ? 'PDF' : 'HTML') :
         state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
@@ -938,6 +1059,7 @@ window.addEventListener('keydown', e => {
     if (e.target instanceof HTMLInputElement) return;   // typing in the editor's search box
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
+    if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
     const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
     if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
     if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();

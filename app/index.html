@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- Viewed files are untrusted: only the app's own scripts may run, whatever a file contains. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' https://*.drive.tcv.example; frame-src 'self' https://*.drive.tcv.example">
 <title>TCViewer</title>
 <link rel="stylesheet" href="vendor/tabulator/tabulator_simple.min.css">
 <link rel="stylesheet" id="markdown-css" href="vendor/github-markdown-css/github-markdown-dark.css">
@@ -30,6 +30,12 @@
     </div>
     <div id="fd-grid"></div>
   </div>
+  <div id="media" tabindex="-1" hidden>
+    <div id="md-title"></div>
+    <div id="md-tags"></div>
+    <div id="player"></div>
+  </div>
+  <div id="document" hidden></div>
   <div id="message" hidden></div>
 </div>
 <div id="status">

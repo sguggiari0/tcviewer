@@ -13,7 +13,7 @@ mkdir -p "$OUT" build
 
 g++ -std=c++20 -O2 -Wall -Wextra -Wno-unknown-pragmas -Wno-missing-field-initializers -DUNICODE -D_UNICODE -Ithird_party/webview2 \
     -shared -static -s -o "$OUT/tcviewer.wlx64" src/tcviewer.cpp \
-    -lole32 -lshlwapi -lshell32 -lgdi32 -lwindowscodecs -luuid
+    -lole32 -lshlwapi -lshell32 -lgdi32 -lwindowscodecs -lpropsys -luuid
 
 cp third_party/webview2/WebView2Loader.dll pluginst.inf tcviewer.ini "$OUT/"
 cp third_party/webview2/LICENSE.txt "$OUT/WebView2Loader-LICENSE.txt"
