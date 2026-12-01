@@ -13,7 +13,7 @@
 <div id="main">
   <div id="editor" hidden></div>
   <div id="preview" tabindex="-1" hidden><article id="article" class="markdown-body"></article></div>
-  <div id="table" hidden><div id="grid"></div></div>
+  <div id="table" hidden><div id="sheets" hidden></div><div id="grid"></div></div>
   <div id="image" tabindex="-1" hidden><img id="picture" alt="" draggable="false"></div>
   <div id="folder" tabindex="-1" hidden>
     <div id="fd-head">
@@ -31,11 +31,20 @@
     <div id="fd-grid"></div>
   </div>
   <div id="media" tabindex="-1" hidden>
-    <div id="md-title"></div>
-    <div id="md-tags"></div>
+    <div id="md-head">
+      <img id="md-cover" alt="" hidden>
+      <div>
+        <div id="md-title"></div>
+        <div id="md-tags"></div>
+      </div>
+    </div>
     <div id="player"></div>
+    <div id="md-note" hidden>The browser engine cannot play this format. <button id="md-open">Open in the default player</button></div>
+    <dl id="md-facts"></dl>
   </div>
   <div id="document" hidden></div>
+  <div id="office" tabindex="-1" hidden></div>
+  <div id="font" tabindex="-1" hidden></div>
   <div id="message" hidden></div>
 </div>
 <div id="status">
@@ -45,6 +54,7 @@
   <button id="st-wrap" title="Word wrap" hidden>Wrap</button>
   <button id="st-checker" title="Checkerboard behind transparent areas" hidden>Checker</button>
   <button id="st-fit" title="Shrink a larger picture to fit the window" hidden>Fit</button>
+  <button id="st-autoplay" title="Start playing as soon as a file is shown" hidden>Autoplay</button>
   <button id="st-zoom" class="on" title="Zoom (click for 100 %)" hidden></button>
   <span id="st-enc"></span>
   <span id="st-eol"></span>

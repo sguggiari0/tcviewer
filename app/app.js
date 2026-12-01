@@ -19,13 +19,18 @@ window.addEventListener('error', e => post(`log:error: ${e.message} (${e.filenam
 window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason && e.reason.stack || e.reason}`));
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
-const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview' };
+const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview' };
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
     /^(json|jsonc|json5)$/.test(ext) ? 'json' :
     /^(html?|xhtml)$/.test(ext) ? 'html' :
     ext === 'pdf' ? 'pdf' :
+    ext === 'rtf' ? 'rtf' :
+    /^(docx|docm|odt|pptx)$/.test(ext) ? 'office' :
+    /^(xlsx|xlsm|ods)$/.test(ext) ? 'sheets' :
+    /^(ttf|otf|woff2?)$/.test(ext) ? 'font' :
+    /^(avi|wmv|mpe?g)$/.test(ext) ? 'still' :
     /^(mp3|wav|flac|ogg|oga|opus|m4a|aac|weba)$/.test(ext) ? 'audio' :
     /^(mp4|m4v|webm|mov|mkv|ogv)$/.test(ext) ? 'video' :
     /^(png|apng|jpe?g|jfif|gif|bmp|ico|webp|avif|svg|tiff?|heic|heif|jxr|wdp|psd|psb)$/.test(ext) ? 'image' : 'code';
@@ -55,7 +60,10 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | folder | media | document | message
+    pane: '',        // editor | preview | table | image | folder | media | document | office | font | message
+    sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
+    sheet: 0,
+    autoplay: false,
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -308,11 +316,19 @@ function closeTable() {
 
 async function showTable() {
     const turn = renders;
-    await Promise.all(['vendor/papaparse/papaparse.min.js', 'vendor/tabulator/tabulator.min.js'].map(loadScript));
+    await loadScript('vendor/papaparse/papaparse.min.js');
     if (turn !== renders) return;
     const rows = Papa.parse(state.text, { delimiter: state.ext === 'tsv' ? '\t' : '', skipEmptyLines: 'greedy' }).data;
+    if (!rows.some(row => row.length)) throw new Error('no data');
+    await showGrid(rows);
+}
+
+// Shows rows of cell texts (of a CSV file, or of a sheet of a spreadsheet) as a table.
+async function showGrid(rows) {
+    const turn = renders;
+    await loadScript('vendor/tabulator/tabulator.min.js');
+    if (turn !== renders) return;
     const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
-    if (!width) throw new Error('no data');
     // The first row is taken as the header unless it looks like data.
     const hasHeader = rows.length > 1 && rows[0].every(cell => cell.trim() !== '' && isNaN(cell));
     const titles = hasHeader ? rows.shift() : [];
@@ -324,7 +340,7 @@ async function showTable() {
         for (let i = 0; i < row.length; i++) {
             const cell = record['c' + i] = row[i];
             if (cell.length > longest[i]) longest[i] = cell.length;
-            if (cell.trim() !== '') isNaN(cell) ? texts[i]++ : numbers[i]++;
+            if (cell.trim() !== '') isNaN(cell.replace(/,(?=\d{3})/g, '')) ? texts[i]++ : numbers[i]++;
         }
         return record;
     });
@@ -342,6 +358,7 @@ async function showTable() {
     }
     state.info = `${plural(rows.length, 'row')} × ${plural(width, 'column')}`;
     closeTable();
+    $('sheets').hidden = !(state.sheets && state.sheets.length > 1);   // the names of a spreadsheet's sheets
     show('table');   // Tabulator measures its container, so that has to be visible first
     table = new Tabulator($('grid'), {
         data, columns,
@@ -636,7 +653,8 @@ async function showFolder() {
 
 // --- audio, video and documents ----------------------------------------------
 
-const MEDIA_FORMATS = { m4a: 'AAC', aac: 'AAC', oga: 'Ogg', ogg: 'Ogg', ogv: 'Ogg', opus: 'Opus', mov: 'QuickTime', mkv: 'Matroska', m4v: 'MP4', weba: 'WebM', webm: 'WebM' };
+const MEDIA_FORMATS = { m4a: 'AAC', aac: 'AAC', oga: 'Ogg', ogg: 'Ogg', ogv: 'Ogg', opus: 'Opus', mov: 'QuickTime', mkv: 'Matroska', m4v: 'MP4', weba: 'WebM', webm: 'WebM',
+    mpg: 'MPEG', mpeg: 'MPEG' };
 const formatDuration = seconds => {
     const s = Math.round(seconds), two = n => String(n).padStart(2, '0');
     return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
@@ -654,15 +672,96 @@ const player = () => $('player').firstElementChild;
 
 function closeMedia() {
     const element = player();
-    if (!element) return;
-    element.pause();
-    element.removeAttribute('src');   // stops the download
-    element.load();
+    if (element && element.pause) {
+        element.pause();
+        element.removeAttribute('src');   // stops the download
+        element.load();
+    }
     $('player').replaceChildren();
+    $('md-facts').replaceChildren();
+    $('md-cover').hidden = true;
+    $('md-cover').removeAttribute('src');
 }
 
-// Audio and video are played by the browser engine, in its own player. Nothing plays by
-// itself: the file is shown ready to play. What the engine cannot play, it reports as an error.
+// How Windows names codecs: a GUID that starts with the four characters of a video codec
+// ("H264"), or with the number of an audio format.
+const AUDIO_CODECS = { 0x0001: 'PCM', 0x0003: 'PCM (float)', 0x0055: 'MP3', 0x00FF: 'AAC', 0x1610: 'AAC', 0x0161: 'WMA', 0x0162: 'WMA Pro', 0x0163: 'WMA Lossless',
+    0x2000: 'AC-3', 0xF1AC: 'FLAC', 0x704F: 'Opus', 0x6C61: 'ALAC', 0x0050: 'MPEG audio' };
+const VIDEO_CODECS = { H264: 'H.264', AVC1: 'H.264', HEVC: 'H.265 (HEVC)', HVC1: 'H.265 (HEVC)', H265: 'H.265 (HEVC)', VP80: 'VP8', VP90: 'VP9', AV01: 'AV1', MP4V: 'MPEG-4',
+    XVID: 'MPEG-4 (Xvid)', DX50: 'MPEG-4 (DivX)', DIVX: 'MPEG-4 (DivX)', MP43: 'MS MPEG-4 v3', MJPG: 'Motion JPEG', WMV3: 'WMV 9', WVC1: 'VC-1', MPG1: 'MPEG-1', MPG2: 'MPEG-2', MPEG: 'MPEG' };
+function codecName(guid, video) {
+    const first = /^\{?([0-9a-f]{8})-/i.exec(guid || '');
+    if (!first) return '';
+    const n = parseInt(first[1], 16);
+    if (!video) return AUDIO_CODECS[n] || '';
+    const fourcc = String.fromCharCode(n & 255, n >> 8 & 255, n >> 16 & 255, n >>> 24).toUpperCase();
+    return VIDEO_CODECS[fourcc] || (/^[\w .]{4}$/.test(fourcc) ? fourcc.trim() : '');
+}
+
+// What Windows knows about a media file (its property system, see /media/ in tcviewer.cpp).
+async function mediaDetails() {
+    const local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+    return fetch('/media/' + local).then(response => response.ok ? response.json() : {}).catch(() => ({}));
+}
+
+// Fills in what is shown around the player: the title and the main tags, the remaining tags
+// as a list, the cover stored in an audio file, and the technical details in the status bar.
+function describeMedia(details, video, measured) {
+    const turn = renders, number = name => Number(details[name]) || 0, text = name => (details[name] || '').trim();
+    const duration = measured.duration || number('System.Media.Duration') / 1e7;
+    const width = measured.width || number('System.Video.FrameWidth'), height = measured.height || number('System.Video.FrameHeight');
+    // The bit rate Windows reports, unless it cannot be right (for Ogg it gives that of the decoded
+    // sound): then, as when it reports none, the average the file's size amounts to.
+    const average = duration ? state.size * 8 / duration : 0, reported = number(video ? 'System.Video.TotalBitrate' : 'System.Audio.EncodingBitrate');
+    const bitrate = reported && (!average || reported <= average * 1.05) ? reported : average;
+    const channels = number('System.Audio.ChannelCount');
+    const codec = codecName(details[video ? 'System.Video.Compression' : 'System.Audio.Format'], video);
+    state.info = [
+        video && width && `${width} × ${height}`,
+        duration && formatDuration(duration),
+        video && number('System.Video.FrameRate') && `${+(number('System.Video.FrameRate') / 1000).toFixed(2)} fps`,
+        codec,
+        !video && number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
+        !video && channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
+        bitrate && (bitrate >= 1e6 ? `${(bitrate / 1e6).toFixed(1)} Mbit/s` : `${Math.round(bitrate / 1000)} kbit/s`),
+    ].filter(Boolean).join(', ');
+
+    // An audio file is introduced by its title; a video only if it has one.
+    $('md-title').textContent = text('System.Title') || (video ? '' : state.name);
+    $('md-tags').textContent = [text('System.Music.Artist'), text('System.Music.AlbumTitle'), text('System.Media.Year'), text('System.Music.Genre')].filter(Boolean).join('  ·  ');
+    const track = [text('System.Music.TrackNumber'), text('System.Music.PartOfSet') && 'disc ' + text('System.Music.PartOfSet')].filter(Boolean).join(', ');
+    const audioCodec = video ? codecName(details['System.Audio.Format'], false) : '';
+    const facts = [
+        ['Subtitle', text('System.Media.SubTitle')], ['Album artist', text('System.Music.AlbumArtist') !== text('System.Music.Artist') && text('System.Music.AlbumArtist')],
+        ['Track', track], ['Composer', text('System.Music.Composer')], ['Conductor', text('System.Music.Conductor')],
+        ['Director', text('System.Video.Director')], ['Writer', text('System.Media.Writer')], ['Producer', text('System.Media.Producer')],
+        ['Author', text('System.Author') !== text('System.Music.Artist') && text('System.Author')], ['Publisher', text('System.Media.Publisher')],
+        ['Tempo', number('System.Music.BeatsPerMinute') && number('System.Music.BeatsPerMinute') + ' BPM'], ['Language', text('System.Language')],
+        ['Audio', video && [audioCodec, number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
+            channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
+            number('System.Audio.EncodingBitrate') && `${Math.round(number('System.Audio.EncodingBitrate') / 1000)} kbit/s`].filter(Boolean).join(', ')],
+        ['Encoded by', text('System.Media.EncodedBy')], ['Encoder', text('System.Media.EncodingSettings')],
+        ['Copyright', text('System.Copyright')], ['Comment', text('System.Comment')],
+    ].filter(([, value]) => value);
+    $('md-facts').replaceChildren(...facts.flatMap(([label, value]) => [
+        Object.assign(document.createElement('dt'), { textContent: label }), Object.assign(document.createElement('dd'), { textContent: value })]));
+    $('md-head').hidden = !$('md-title').textContent && !$('md-tags').textContent;
+
+    // The cover of an audio file, if it has one stored in it: shown when it arrives.
+    if (!video) {
+        const cover = new Image();
+        cover.src = '/thumb/' + fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+        cover.decode().then(() => {
+            if (turn !== renders || state.pane !== 'media') return;
+            $('md-cover').src = cover.src;
+            $('md-cover').hidden = false;
+        }, () => {});
+    }
+}
+
+// Audio and video are played by the browser engine, in its own player. Nothing plays by itself
+// unless "Autoplay" is switched on in the status bar. What the engine cannot play, it reports
+// as an error.
 async function showMedia() {
     const turn = renders, video = state.kind === 'video';
     const element = document.createElement(video ? 'video' : 'audio');
@@ -675,50 +774,71 @@ async function showMedia() {
         element.addEventListener('error', () => reject(new Error('the browser engine cannot play this file')), { once: true });
     });
     element.src = streamUrl(state.path);
-    const [details] = await Promise.all([   // what Windows knows about the file: bit rates, tags, ...
-        fetch('/media/' + fileUrl(state.path).slice('/file/'.length) + '?' + state.id).then(response => response.ok ? response.json() : {}).catch(() => ({})),
-        ready,
-    ]);
+    const [details] = await Promise.all([mediaDetails(), ready]);
     if (turn !== renders) return;
 
-    const number = name => Number(details[name]) || 0;
-    const duration = isFinite(element.duration) ? element.duration : number('System.Media.Duration') / 1e7;
-    // The bit rate Windows reports, unless it cannot be right (for Ogg it gives that of the decoded
-    // sound): then, as when it reports none, the average the file's size amounts to.
-    const average = duration ? state.size * 8 / duration : 0, reported = number(video ? 'System.Video.TotalBitrate' : 'System.Audio.EncodingBitrate');
-    const bitrate = reported && (!average || reported <= average * 1.05) ? reported : average;
-    const channels = number('System.Audio.ChannelCount');
-    state.info = [
-        video && `${element.videoWidth} × ${element.videoHeight}`,
-        formatDuration(duration),
-        video && number('System.Video.FrameRate') && `${+(number('System.Video.FrameRate') / 1000).toFixed(2)} fps`,
-        !video && number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
-        !video && channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
-        bitrate && (bitrate >= 1e6 ? `${(bitrate / 1e6).toFixed(1)} Mbit/s` : `${Math.round(bitrate / 1000)} kbit/s`),
-    ].filter(Boolean).join(', ');
-    // An audio file is introduced by its tags, if it has any.
-    $('md-title').textContent = video ? '' : details['System.Title'] || state.name;
-    $('md-tags').textContent = video ? '' : [details['System.Music.Artist'], details['System.Music.AlbumTitle'], details['System.Media.Year'], details['System.Music.Genre']].filter(Boolean).join('  ·  ');
-    $('media').classList.toggle('audio', !video);
+    $('media').className = video ? 'video' : 'audio';
+    $('md-note').hidden = true;
     show('media');
+    describeMedia(details, video, { duration: isFinite(element.duration) ? element.duration : 0, width: element.videoWidth, height: element.videoHeight });
     $('player').replaceChildren(element);
     layoutMedia();
+    $('media').scrollTop = 0;
+    state.autoplay = store.get('media.autoplay') === '1';
+    if (state.autoplay) element.play().catch(() => {});
 }
+
+// Video the browser engine cannot play (AVI, WMV, MPEG): a still of it as Windows shows it in
+// Explorer, its details, and a button that opens it in the player it is associated with.
+async function showStill() {
+    const turn = renders, still = new Image();
+    still.src = '/thumb/' + fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+    const details = await mediaDetails();
+    if (turn !== renders) return;
+    $('media').className = 'video still';
+    $('md-note').hidden = false;
+    show('media');
+    describeMedia(details, true, {});
+    // The still comes when Windows has made it (which takes a moment the first time); until
+    // then its place is kept, at the size of the video's frames.
+    const width = Number(details['System.Video.FrameWidth']), height = Number(details['System.Video.FrameHeight']);
+    const place = width && height ? Object.assign(document.createElement('div'), { className: 'still-place' }) : null;
+    if (place) Object.assign(place.dataset, { width, height });
+    $('player').replaceChildren(...(place ? [place] : []));
+    layoutMedia();
+    $('media').scrollTop = 0;
+    still.decode().then(() => {
+        if (turn !== renders || state.pane !== 'media') return;
+        Object.assign(still.dataset, { width: width || still.naturalWidth, height: height || still.naturalHeight });
+        $('player').replaceChildren(still);
+        layoutMedia();
+    }, () => {});
+}
+$('md-open').addEventListener('click', () => post('launch'));
 
 // A video is shown at its own size (one video pixel per screen pixel) or smaller, to fit the view.
 function layoutMedia() {
-    const element = player(), box = $('media'), dpr = window.devicePixelRatio || 1;
-    if (!element || element.tagName !== 'VIDEO' || !element.videoWidth) return;
-    const scale = Math.min(1, box.clientWidth * dpr / element.videoWidth, box.clientHeight * dpr / element.videoHeight);
-    element.style.width = Math.floor(element.videoWidth * scale) / dpr + 'px';
-    element.style.height = Math.floor(element.videoHeight * scale) / dpr + 'px';
+    const element = player(), box = $('main'), dpr = window.devicePixelRatio || 1;
+    const width = element && (element.videoWidth || +element.dataset.width), height = element && (element.videoHeight || +element.dataset.height);
+    if (!width || !height) return;
+    const scale = Math.min(1, box.clientWidth * dpr / width, box.clientHeight * dpr / height);
+    element.style.width = Math.floor(width * scale) / dpr + 'px';
+    element.style.height = Math.floor(height * scale) / dpr + 'px';
 }
 window.addEventListener('resize', layoutMedia);
+
+function setAutoplay(autoplay) {
+    const element = player();
+    state.autoplay = autoplay;
+    store.set('media.autoplay', autoplay ? '1' : '0');
+    if (autoplay && element && element.play && element.paused) element.play().catch(() => {});
+    updateStatus();
+}
 
 // Keys for the player, when the view has the focus.
 function mediaKey(key) {
     const element = player();
-    if (!element) return false;
+    if (!element || !element.play) return false;
     if (key === ' ' || key === 'k') element.paused ? element.play() : element.pause();
     else if (key === 'arrowleft' || key === 'arrowright') element.currentTime = Math.max(0, Math.min(element.duration || 0, element.currentTime + (key === 'arrowleft' ? -5 : 5)));
     else if (key === 'arrowup' || key === 'arrowdown') element.volume = Math.max(0, Math.min(1, element.volume + (key === 'arrowup' ? 0.1 : -0.1)));
@@ -741,6 +861,149 @@ function showDocument() {
     state.info = '';
     show('document');
     $('document').replaceChildren(frame);   // the document loads in its own time
+}
+
+// --- office documents and fonts ------------------------------------------------
+
+const OFFICE_FORMATS = { docx: 'Word', docm: 'Word', odt: 'OpenDocument Text', pptx: 'PowerPoint', xlsx: 'Excel', xlsm: 'Excel', ods: 'OpenDocument Spreadsheet', rtf: 'Rich Text' };
+let officeUrls = [];     // blob: URLs of the pictures of the document on screen
+
+function closeOffice() {
+    $('office').replaceChildren();
+    for (const url of officeUrls) URL.revokeObjectURL(url);
+    officeUrls = [];
+}
+
+// Word, OpenDocument, PowerPoint and RTF files are shown as pages built from their text,
+// formatting, tables and pictures; spreadsheets as tables, one per sheet (see office.js).
+async function showOffice() {
+    const turn = renders, urls = [];
+    await loadScript('office.js');
+    const response = await fetch(fileUrl(state.path) + '?' + state.id, { cache: 'no-store' });
+    if (!response.ok) throw new Error('cannot read the file');
+    const release = () => urls.forEach(url => URL.revokeObjectURL(url));
+    const result = await tcvOffice.read(state.ext, await response.arrayBuffer(), urls).catch(e => { release(); throw e; });
+    if (turn !== renders) return release();
+    if (result.sheets) {
+        state.sheets = result.sheets;
+        state.sheet = 0;
+        return showSheet();
+    }
+    closeOffice();
+    officeUrls = urls;
+    $('office').className = state.ext === 'pptx' ? 'slides' : '';
+    $('office').replaceChildren(...result.pages);
+    state.info = result.info;
+    show('office');
+    $('office').scrollTop = 0;
+}
+
+// The current sheet of a spreadsheet, in the table view; with more than one sheet, their names
+// are on offer above it.
+async function showSheet() {
+    const turn = renders, sheets = state.sheets;
+    $('sheets').replaceChildren(...sheets.map((sheet, i) => {
+        const button = Object.assign(document.createElement('button'), { textContent: sheet.name, className: i === state.sheet ? 'on' : '' });
+        button.addEventListener('click', () => {
+            if (i === state.sheet || state.sheets !== sheets) return;
+            state.sheet = i;
+            showSheet().then(updateStatus);
+        });
+        return button;
+    }));
+    await showGrid(sheets[state.sheet].rows.map(row => [...row]));
+    if (turn === renders && sheets.length > 1) state.info += `, sheet ${state.sheet + 1} of ${sheets.length}`;
+}
+
+$('office').addEventListener('click', e => {
+    const link = e.target.closest && e.target.closest('a[href]');
+    if (!link) return;
+    e.preventDefault();
+    if (/^(https?:|mailto:)/i.test(link.getAttribute('href'))) post('open:' + link.getAttribute('href'));
+});
+
+let fontFace = null;     // the font on screen, registered with the page while it is
+
+function closeFont() {
+    if (fontFace) document.fonts.delete(fontFace);
+    fontFace = null;
+    $('font').replaceChildren();
+}
+
+// The names a font file gives itself, and its number of glyphs (TrueType / OpenType, also
+// inside WOFF; WOFF2 packs its tables in a way that is not read here).
+async function fontDetails(buffer) {
+    const view = new DataView(buffer), signature = view.getUint32(0), woff = signature === 0x774F4646;
+    const details = { names: {}, glyphs: 0, format: woff ? 'WOFF' : signature === 0x774F4632 ? 'WOFF2' : '' };
+    if (signature === 0x774F4632) return details;
+    const flavor = woff ? view.getUint32(4) : signature;
+    details.outlines = flavor === 0x4F54544F ? 'OpenType (CFF)' : 'TrueType';
+    details.format = details.format || (flavor === 0x4F54544F ? 'OpenType' : 'TrueType');
+    const count = view.getUint16(woff ? 12 : 4);
+    const table = async tag => {
+        for (let i = 0; i < count; i++) {
+            const at = woff ? 44 + i * 20 : 12 + i * 16;
+            if (view.getUint32(at) !== tag) continue;
+            const offset = view.getUint32(at + (woff ? 4 : 8)), length = view.getUint32(at + (woff ? 8 : 12));
+            const data = new Uint8Array(buffer, offset, length);
+            if (!woff || length === view.getUint32(at + 12)) return new DataView(buffer, offset, length);
+            return new DataView(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+        }
+        return null;
+    };
+    const maxp = await table(0x6D617870), name = await table(0x6E616D65);
+    if (maxp) details.glyphs = maxp.getUint16(4);
+    if (name) {
+        const strings = name.getUint16(4);
+        for (let i = 0, n = name.getUint16(2); i < n; i++) {
+            const at = 6 + i * 12, platform = name.getUint16(at), language = name.getUint16(at + 4), id = name.getUint16(at + 6);
+            const bytes = new Uint8Array(name.buffer, name.byteOffset + strings + name.getUint16(at + 10), name.getUint16(at + 8));
+            const english = platform === 3 ? language === 0x409 : platform === 1 && language === 0;
+            if (platform !== 3 && platform !== 1 || (details.names[id] && !(platform === 3 && english))) continue;
+            details.names[id] = new TextDecoder(platform === 3 ? 'utf-16be' : 'macintosh').decode(bytes).trim();
+        }
+    }
+    return details;
+}
+
+const FONT_SAMPLE = 'The quick brown fox jumps over the lazy dog';
+const FONT_GLYPHS = ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789  .,:;!?\'"()[]{}@#$%&*+-=/\\<>',
+    'ÀÁÂÄÅÆÇÈÉÊËÍÑÓÖØÚÜß  àáâäåæçèéêëíñóöøúü  €£¥§©®™°±×÷'];
+
+// A font is shown by a specimen set in it: its name, sample lines in rising sizes, and the
+// common characters. What the font has no glyph for appears in a system font.
+async function showFont() {
+    const turn = renders;
+    const response = await fetch(fileUrl(state.path) + '?' + state.id, { cache: 'no-store' });
+    if (!response.ok) throw new Error('cannot read the file');
+    const buffer = await response.arrayBuffer();
+    const details = await fontDetails(buffer).catch(() => ({ names: {}, glyphs: 0, format: '' }));
+    const face = new FontFace('tcv-font-' + state.id, buffer);
+    await face.load();   // fails for a file that is not a font
+    if (turn !== renders) return;
+    closeFont();
+    document.fonts.add(fontFace = face);
+
+    const names = details.names, family = names[16] || names[1] || state.name, style = names[17] || names[2] || '';
+    const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
+    const title = make('div', 'ft-name', [family, style !== 'Regular' && style].filter(Boolean).join(' '));
+    const facts = make('dl', 'ft-facts'), specimen = make('div', 'ft-specimen');
+    title.style.fontFamily = specimen.style.fontFamily = `"${face.family}"`;
+    for (const [label, value] of [['Family', family], ['Style', style], ['Version', (names[5] || '').replace(/^Version\s*/i, '')], ['Designer', names[9]], ['Foundry', names[8]],
+        ['Outlines', details.outlines], ['Glyphs', details.glyphs && details.glyphs.toLocaleString('en-US')], ['Copyright', names[0]], ['Licence', names[13]]])
+        if (value) facts.append(make('dt', '', label), make('dd', '', String(value).length > 400 ? String(value).slice(0, 400) + '…' : value));
+    for (const size of [12, 18, 24, 36, 48, 64]) {
+        const line = make('div', 'ft-line'), sample = make('span', '', FONT_SAMPLE);
+        sample.style.fontSize = size + 'pt';
+        line.append(make('span', 'ft-size', size + ' pt'), sample);
+        specimen.append(line);
+    }
+    specimen.append(make('div', 'ft-glyphs', FONT_GLYPHS.join('\n')));
+    $('font').replaceChildren(title, facts, specimen);
+    state.fontFormat = details.format || state.ext.toUpperCase();
+    state.info = details.glyphs ? plural(details.glyphs, 'glyph') : '';
+    show('font');
+    $('font').scrollTop = 0;
 }
 
 // --- JSON --------------------------------------------------------------------
@@ -805,7 +1068,9 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'message']) $(id).hidden = id !== pane;
+    if (pane !== 'office') closeOffice();
+    if (pane !== 'font') closeFont();
     if (pane !== 'table') closeTable();
     if (pane !== 'preview') $('article').innerHTML = '';
     if (pane !== 'image') closeImage();
@@ -813,7 +1078,7 @@ function show(pane) {
     if (pane !== 'media') closeMedia();
     if (pane !== 'document') closeDocument();
     if (pane === 'editor') editor.focus();
-    if (pane === 'preview' || pane === 'image' || pane === 'folder' || pane === 'media') $(pane).focus({ preventScroll: true });
+    if (['preview', 'image', 'folder', 'media', 'office', 'font'].includes(pane)) $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -863,6 +1128,12 @@ async function render() {
             await showFolder();
         } else if (state.kind === 'audio' || state.kind === 'video') {
             await showMedia();
+        } else if (state.kind === 'still') {
+            await showStill();
+        } else if (state.kind === 'font') {
+            await showFont();
+        } else if (state.kind === 'office' || state.kind === 'sheets' || (formatted && state.kind === 'rtf')) {
+            await showOffice();
         } else if (state.kind === 'pdf' || (formatted && state.kind === 'html')) {
             await showDocument();
         } else if (formatted && state.kind === 'image') {
@@ -877,7 +1148,7 @@ async function render() {
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         post('log:' + state.name + ': ' + (e && e.stack || e));
         if (turn !== renders) return;
-        const text = !['folder', 'audio', 'video', 'pdf'].includes(state.kind) && !(state.kind === 'image' && state.ext !== 'svg');
+        const text = !['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font'].includes(state.kind) && !(state.kind === 'image' && state.ext !== 'svg');
         await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
@@ -897,6 +1168,7 @@ async function load(msg) {
     state.size = msg.size;
     state.text = state.encoding = state.eol = '';
     state.textId = 0;
+    state.sheets = null;
     state.raw = hasRawView() && store.get('raw.' + state.kind) === '1';
     hostWrap = msg.wrap;
     hostFit = msg.fit;
@@ -939,12 +1211,15 @@ function updateStatus() {
     $('st-checker').classList.toggle('on', state.checker);
     $('st-fit').hidden = $('st-zoom').hidden = !image;
     $('st-fit').classList.toggle('on', state.fit);
+    $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
+    $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-zoom').textContent = Math.round(state.shownZoom * 100) + '%';
     $('st-enc').textContent = file ? state.encoding : '';
     $('st-eol').textContent = file ? state.eol : '';
     const mode = state.kind === 'json' ? modelist.modesByName.json : modelist.modesByName[MODE_BY_EXT[state.ext]] || modelist.getModeForPath(state.name);
     $('st-lang').textContent = !file ? '' : state.pane === 'folder' ? 'Folder' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
         state.pane === 'media' ? MEDIA_FORMATS[state.ext] || state.ext.toUpperCase() : state.pane === 'document' ? (state.kind === 'pdf' ? 'PDF' : 'HTML') :
+        state.pane === 'font' ? state.fontFormat : OFFICE_FORMATS[state.ext] ? OFFICE_FORMATS[state.ext] :
         state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
@@ -974,12 +1249,13 @@ $('st-raw').addEventListener('click', () => setRaw(true));
 $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
 $('st-checker').addEventListener('click', () => setChecker(!state.checker));
 $('st-fit').addEventListener('click', () => setFit(!state.fit));
+$('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 $('st-zoom').addEventListener('click', () => zoomImage(0));
 
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => state.pane === 'preview' || state.pane === 'image' ? $(state.pane) :
+const scroller = () => ['preview', 'image', 'office', 'font', 'media'].includes(state.pane) ? $(state.pane) :
     state.pane === 'table' || state.pane === 'folder' ? $(state.pane).querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
@@ -1045,6 +1321,7 @@ function selectedText() {
 function selectAll() {
     if (state.pane === 'editor') editor.selectAll();
     else if (state.pane === 'preview') getSelection().selectAllChildren($('article'));
+    else if (state.pane === 'office' || state.pane === 'font') getSelection().selectAllChildren($(state.pane));
 }
 
 // --- keyboard and mouse ------------------------------------------------------

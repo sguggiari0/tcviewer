@@ -7,6 +7,8 @@
 //   wait:<ms>
 //   cmd:<n>          a cm_ command (see TOTALCMD.INC), e.g. 304 = cm_SrcQuickView
 //   size:<w>,<h>     resize the main window
+//   settle:<n>       run a cm_ command and time how long the right half of the window keeps changing
+//   lister[:<file.png>]  open the file under the cursor in Lister (F3), time that, screenshot, close it
 //   shot:<file.png>  screenshot of the main window
 //   crop:<file.png>,<x>,<y>,<w>,<h>[,<zoom>]   screenshot of a part of it, optionally magnified
 //   tree             print the window tree (class, text, position relative to the main window)
@@ -148,11 +150,68 @@ int wmain(int argc, wchar_t** argv) {
         std::wstring action = argv[i];
         size_t colon = action.find(L':');
         std::wstring name = action.substr(0, colon), arg = colon == std::wstring::npos ? L"" : action.substr(colon + 1);
+        // A hash of the right half of the window in g_main (for the main window: the Quick View panel).
+        auto hash = [] {
+            int w, h;
+            HBITMAP bmp = Capture(&w, &h);
+            BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
+            std::string pixels((size_t)w * h * 4, 0);
+            HDC dc = GetDC(nullptr);
+            GetDIBits(dc, bmp, 0, h, pixels.data(), &info, DIB_RGB_COLORS);
+            ReleaseDC(nullptr, dc);
+            DeleteObject(bmp);
+            unsigned long long sum = 1469598103934665603ull;
+            for (int y = 0; y < h; y++)
+                for (int x = w / 2; x < w; x++) sum = (sum ^ *(unsigned*)&pixels[((size_t)y * w + x) * 4]) * 1099511628211ull;
+            return sum;
+        };
         Print(L"> " + action);
         if (name == L"wait") {
             Sleep(_wtoi(arg.c_str()));
         } else if (name == L"cmd") {
             PostMessageW(g_main, WM_USER + 51, _wtoi(arg.c_str()), 0);
+        } else if (name == L"settle") {   // settle:<cm_ command>: run it and time how long the right half keeps changing
+            unsigned long long last = hash();
+            ULONGLONG start = GetTickCount64(), changed = 0;
+            std::wstring times;
+            PostMessageW(g_main, WM_USER + 51, _wtoi(arg.c_str()), 0);
+            while (GetTickCount64() - start < 6000 && GetTickCount64() - start - changed < 700) {
+                unsigned long long now = hash();
+                if (now != last) last = now, changed = GetTickCount64() - start, times += L" " + std::to_wstring(changed);
+            }
+            Print(L"  settled after " + std::to_wstring(changed) + L" ms; changes at" + times);
+        } else if (name == L"lister") {   // lister: open the file under the cursor in Lister (F3), time it, close it
+            HWND main = g_main, lister = nullptr;
+            auto find = [](HWND hwnd, LPARAM out) -> BOOL {
+                DWORD pid = 0;
+                wchar_t cls[64] = L"";
+                GetWindowThreadProcessId(hwnd, &pid);
+                GetClassNameW(hwnd, cls, 64);
+                if (pid != g_pid || !IsWindowVisible(hwnd) || wcscmp(cls, L"TLister")) return TRUE;
+                *(HWND*)out = hwnd;
+                return FALSE;
+            };
+            ULONGLONG start = GetTickCount64(), appeared = 0, changed = 0;
+            PostMessageW(g_main, WM_USER + 51, 903 /* cm_List */, 0);
+            while (!lister && GetTickCount64() - start < 5000) EnumWindows(find, (LPARAM)&lister), Sleep(lister ? 0 : 5);
+            if (lister) {
+                appeared = GetTickCount64() - start;
+                SetWindowPos(lister, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                g_main = lister;
+                unsigned long long last = 0;
+                std::wstring times;
+                while (GetTickCount64() - start < 8000 && GetTickCount64() - start - changed < 900) {
+                    unsigned long long now = hash();
+                    if (now != last) last = now, changed = GetTickCount64() - start, times += L" " + std::to_wstring(changed);
+                }
+                if (!arg.empty()) Save(arg, 0, 0, 0, 0);
+                g_main = main;
+                PostMessageW(lister, WM_CLOSE, 0, 0);
+                Sleep(400);
+                Print(L"  window after " + std::to_wstring(appeared) + L" ms, settled after " + std::to_wstring(changed) + L" ms; changes at" + times);
+            } else {
+                Print(L"  no Lister window");
+            }
         } else if (name == L"size") {
             SetWindowPos(g_main, nullptr, 0, 0, _wtoi(arg.c_str()), _wtoi(arg.c_str() + arg.find(L',') + 1),
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);

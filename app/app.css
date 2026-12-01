@@ -133,3 +133,64 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 /* --- documents: a PDF or an HTML page, in a frame -------------------------------------- */
 #document iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
 :root.dark #media audio, :root.dark #media video { color-scheme: dark; }   /* dark controls on a dark theme */
+
+/* --- media: tags, cover, and the still of a video the engine cannot play --------------- */
+#media { overflow: hidden auto; }
+#media.video #player { order: -1; }
+#media.video #md-head, #media.video #md-facts, #media.video #md-note { margin-left: 18px; margin-right: 18px; }
+#media.video #md-head { margin-top: 12px; }
+#media.still img, #media.still .still-place { display: block; flex: none; background: #000; }
+#md-head { display: flex; gap: 16px; align-items: flex-end; max-width: 100%; min-width: 0; }
+#md-head > div { min-width: 0; }
+#md-cover { flex: none; width: 112px; height: 112px; object-fit: contain; border-radius: 4px; }
+#md-note { margin-top: 12px; color: var(--dim); }
+#md-note button { all: unset; margin-left: 10px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 4px; color: var(--fg); cursor: pointer; }
+#md-note button:hover { background: var(--hover); }
+#md-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin-top: 14px; margin-bottom: 14px; max-width: 720px; }
+#md-facts:empty { display: none; }
+#md-facts dt { color: var(--dim); }
+#md-facts dd { margin: 0; user-select: text; overflow-wrap: anywhere; }
+
+/* --- spreadsheets: the names of the sheets above the table ----------------------------- */
+#table { display: flex; flex-direction: column; }
+#grid { flex: 1; min-height: 0; }
+#sheets { flex: none; display: flex; flex-wrap: wrap; gap: 2px; padding: 5px 8px 0; background: var(--panel); border-bottom: 1px solid var(--border); font: 9pt "Segoe UI", system-ui, sans-serif; }
+#sheets button { all: unset; padding: 3px 12px 4px; border: 1px solid transparent; border-bottom: 0; border-radius: 4px 4px 0 0; color: var(--dim); cursor: pointer; }
+#sheets button:hover { color: var(--fg); }
+#sheets button.on { background: var(--bg); border-color: var(--border); color: var(--fg); margin-bottom: -1px; padding-bottom: 5px; }
+
+/* --- office documents: pages (and slides) on the view's background, like a PDF ---------- */
+#office { overflow: auto; outline: none; padding: 16px; box-sizing: border-box; }
+#office .page, #office .slide { box-sizing: border-box; max-width: 100%; margin: 0 auto 16px; background: #fff; color: #000; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); user-select: text; }
+#office .page { width: 21cm; min-height: 6cm; padding: 2.5cm 2.5cm; line-height: 1.35; overflow-wrap: anywhere; }
+#office .page p { margin: 0 0 8pt; white-space: pre-wrap; tab-size: 8; }
+#office .page h1, #office .page h2, #office .page h3, #office .page h4, #office .page h5, #office .page h6 { margin: 14pt 0 6pt; line-height: 1.2; white-space: pre-wrap; }
+#office .page h1 { font-size: 16pt; } #office .page h2 { font-size: 13pt; } #office .page h3 { font-size: 12pt; }
+#office .page h4, #office .page h5, #office .page h6 { font-size: 11pt; }
+#office .page h1.title { font-size: 26pt; font-weight: normal; margin-top: 0; }
+#office .page ul, #office .page ol { margin: 0 0 8pt; padding-left: 28px; }
+#office .page li { margin: 0 0 2pt; white-space: pre-wrap; }
+#office .page li > p { margin: 0; }
+#office .page table { border-collapse: collapse; margin: 0 0 8pt; }
+#office .page td { border: 1px solid #9a9a9a; padding: 3pt 6pt; vertical-align: top; }
+#office .page td > p:last-child { margin-bottom: 0; }
+#office .page img { max-width: 100%; height: auto; vertical-align: bottom; }
+#office .page a, #office .slide a { color: #0563c1; cursor: pointer; }
+#office .page hr { border: 0; border-top: 1px dashed #bbb; margin: 12pt 0; }
+#office.slides .slide { position: relative; width: min(100%, 960px); overflow: hidden; container-type: inline-size; font-family: Calibri, "Segoe UI", sans-serif; }
+#office .slide .shape { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; padding: .6cqw 1cqw; overflow: hidden; line-height: 1.15; }
+#office .slide img.shape { padding: 0; object-fit: fill; }
+#office .slide p { margin: 0 0 .25em; white-space: pre-wrap; }
+#office .slide p.bullet::before { content: "•"; display: inline-block; width: 1em; }
+#office .slide table { width: 100%; height: 100%; border-collapse: collapse; }
+#office .slide td { border: 1px solid #9a9a9a; padding: .3cqw .6cqw; vertical-align: top; }
+
+/* --- fonts: a specimen set in the font ------------------------------------------------- */
+#font { overflow: auto; outline: none; padding: 16px 20px 30px; box-sizing: border-box; font: 9pt "Segoe UI", system-ui, sans-serif; user-select: text; }
+#font .ft-name { font-size: 30pt; line-height: 1.2; margin-bottom: 10px; overflow-wrap: anywhere; }
+#font .ft-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0 0 18px; max-width: 760px; }
+#font .ft-facts dt { color: var(--dim); }
+#font .ft-facts dd { margin: 0; overflow-wrap: anywhere; }
+#font .ft-line { display: flex; align-items: baseline; gap: 14px; padding: 5px 0; border-top: 1px solid var(--border); white-space: nowrap; }
+#font .ft-size { flex: none; width: 34px; color: var(--dim); font: 8pt "Segoe UI", system-ui, sans-serif; }
+#font .ft-glyphs { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 20pt; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

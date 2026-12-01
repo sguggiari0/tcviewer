@@ -70,6 +70,10 @@ const char* const kExtensions[] = {
     // audio, video, documents
     "MP3", "WAV", "FLAC", "OGG", "OGA", "OPUS", "M4A", "AAC", "WEBA",
     "MP4", "M4V", "WEBM", "MOV", "MKV", "OGV", "PDF", "HTML", "HTM", "XHTML",
+    "DOCX", "XLSX", "PPTX", "ODT", "ODS", "RTF", "DOCM", "XLSM", "TTF", "OTF", "WOFF", "WOFF2",
+    // video the browser engine cannot play: shown with a still and its details (and kept away
+    // from Total Commander's own player, which would hold on to the files that follow)
+    "AVI", "WMV", "MPG", "MPEG",
     // other widely used languages
     "CS", "JAVA", "KT", "KTS", "GO", "RS", "SWIFT", "DART", "RB", "PHP", "PL", "PM",
     "SH", "BASH", "ZSH", "FISH", "SQL", "R", "JL", "SCALA", "GROOVY", "GRADLE", "M", "MM",
@@ -184,7 +188,9 @@ struct Globals {
     CreateEnvironmentFn createEnvironment = nullptr;
     ComPtr<ICoreWebView2Environment> env;
     std::map<HWND, ViewPtr> hosts;   // plugin window -> view shown in it
-    ViewPtr spare;             // parked view, ready to be reused by the next plugin window
+    std::vector<ViewPtr> spares;   // parked views, ready to be used by the next plugin windows (at most two)
+    ViewPtr warming;           // a view being started ahead of need, to become a spare
+    int lastFlags = 0;         // of the latest file shown (dark mode, ...), for a view started ahead
     HWND park = nullptr;       // hidden parent for parked views and views under construction
     COLORREF bg = RGB(0x27, 0x28, 0x22);
     int loadSeq = 0;
@@ -294,6 +300,7 @@ void Fail(const ViewPtr& v, const wchar_t* what, HRESULT hr) {
     v->error = Format(L"TCViewer: %ls failed (0x%08X)", what, (unsigned)hr);
     Log(L"%ls", v->error.c_str());
     if (v->host) InvalidateRect(v->host, nullptr, TRUE);
+    if (G().warming == v) G().warming.reset();
 }
 
 // --- serving files to the page -----------------------------------------------
@@ -320,6 +327,7 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   list/<path>    what is directly in a folder, as JSON
 //   totals/<path>  the number and size of all files below a folder, as JSON
 //   media/<path>   details of an audio or video file, as JSON
+//   thumb/<path>   the picture Windows has for a file (video frame, album cover), as PNG
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
 struct Target {
     std::wstring route, path;
@@ -336,7 +344,9 @@ Target ParseUrl(const std::wstring& url) {
     std::wstring route = p.substr(0, slash);
     p.erase(0, slash + 1);
     if (route == L"app") return {route, g_dir + L"app\\" + p};
-    if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media") return {};
+    if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media" &&
+        route != L"thumb")
+        return {};
     if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
     if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p};   // from "C:\" on
     return {};
@@ -438,6 +448,13 @@ std::string MediaInfo(const std::wstring& path) {
         L"System.Audio.SampleRate",     L"System.Audio.ChannelCount", L"System.Title",
         L"System.Music.Artist",         L"System.Music.AlbumTitle",  L"System.Media.Year",
         L"System.Music.Genre",          L"System.Music.TrackNumber",
+        L"System.Music.AlbumArtist",    L"System.Music.Composer",    L"System.Music.Conductor",
+        L"System.Music.PartOfSet",      L"System.Music.BeatsPerMinute", L"System.Author",
+        L"System.Video.Director",       L"System.Media.Writer",      L"System.Media.Producer",
+        L"System.Media.Publisher",      L"System.Media.EncodedBy",   L"System.Media.EncodingSettings",
+        L"System.Copyright",            L"System.Comment",           L"System.Language",
+        L"System.Media.SubTitle",       L"System.Video.Compression", L"System.Audio.Format",
+        L"System.Video.EncodingBitrate", L"System.Audio.SampleSize",
     };
     ComPtr<IPropertyStore> store;
     if (FAILED(SHGetPropertyStoreFromParsingName(path.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store)))) return "";
@@ -455,6 +472,37 @@ std::string MediaInfo(const std::wstring& path) {
         PropVariantClear(&value);
     }
     return json.size() > 1 ? Utf8(json + L"}") : "";
+}
+
+// The picture Windows shows for a file in Explorer, if it has one of its own (a frame of a
+// video, the cover stored in an audio file), as PNG.
+bool Thumbnail(const std::wstring& path, std::string& png) {
+    ComPtr<IShellItemImageFactory> factory;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bitmap;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> out;
+    ComPtr<IStream> stream;
+    HBITMAP picture = nullptr;
+    HGLOBAL memory = nullptr;
+    STATSTG stat = {};
+    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->GetImage({1280, 1280}, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &picture)))
+        return false;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+              SUCCEEDED(wic->CreateBitmapFromHBITMAP(picture, nullptr, WICBitmapIgnoreAlpha, &bitmap)) &&
+              SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+              SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+              SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) &&
+              SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(bitmap.Get(), nullptr)) && SUCCEEDED(out->Commit()) &&
+              SUCCEEDED(encoder->Commit()) && SUCCEEDED(GetHGlobalFromStream(stream.Get(), &memory)) &&
+              SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME));
+    DeleteObject(picture);
+    const char* data = ok ? (const char*)GlobalLock(memory) : nullptr;
+    if (!data) return false;
+    png.assign(data, (size_t)stat.cbSize.QuadPart);
+    GlobalUnlock(memory);
+    return true;
 }
 
 // --- folders -------------------------------------------------------------------
@@ -557,6 +605,8 @@ DWORD WINAPI JobThread(void* param) {
     HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (job->target.route == L"png")
         ConvertToPng(job->target.path, job->body);
+    else if (job->target.route == L"thumb")
+        Thumbnail(job->target.path, job->body);
     else if (job->target.route == L"media")
         job->body = MediaInfo(job->target.path);
     else if (job->target.route == L"list")
@@ -571,7 +621,8 @@ DWORD WINAPI JobThread(void* param) {
 void FinishJob(Job* job) {
     ComPtr<IStream> body;
     if (!job->body.empty()) body.Attach(SHCreateMemStream((const BYTE*)job->body.data(), (UINT)job->body.size()));
-    Respond(job->env.Get(), job->args.Get(), body.Get(), job->target.route == L"png" ? L"image/png" : L"application/json");
+    bool png = job->target.route == L"png" || job->target.route == L"thumb";
+    Respond(job->env.Get(), job->args.Get(), body.Get(), png ? L"image/png" : L"application/json");
     if (job->deferral) job->deferral->Complete();
     delete job;
 }
@@ -583,7 +634,7 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
     Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
 
-    if (target.route == L"png" || target.route == L"list" || target.route == L"totals" || target.route == L"media") {
+    if (target.route == L"png" || target.route == L"list" || target.route == L"totals" || target.route == L"media" || target.route == L"thumb") {
         Job* job = new Job{target, v.epoch, v.epoch->load(), {}, v.env, args, nullptr};
         HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, JobThread, job, 0, nullptr) : nullptr;
         if (thread)
@@ -631,14 +682,15 @@ void Attach(const ViewPtr& v, HWND host) {
 // Called when the view's plugin window goes away: keep one healthy view around
 // for the next file, drop the others (~View closes the WebView2).
 void Park(const ViewPtr& v) {
+    if (G().warming == v) G().warming.reset();
     v->host = nullptr;
     ++*v->epoch;
     v->file.clear();
-    if (!v->ctrl || v->crashed || !G().cfg.keepWarm || G().spare) return;
+    if (!v->ctrl || v->crashed || !G().cfg.keepWarm || G().spares.size() >= 2) return;
     v->ctrl->put_IsVisible(FALSE);
     v->ctrl->put_ParentWindow(G().park);
     PostJson(*v, L"{\"type\":\"clear\"}");
-    G().spare = v;
+    G().spares.push_back(v);
 }
 
 void SetClipboardText(const std::wstring& text) {
@@ -658,6 +710,8 @@ void SetBackground(View& v) {
     if (v.ctrl && SUCCEEDED(v.ctrl.As(&c2)))
         c2->put_DefaultBackgroundColor({255, GetRValue(G().bg), GetGValue(G().bg), GetBValue(G().bg)});
 }
+
+bool IsOtherVideo(const wchar_t* path);
 
 void OnMessage(const ViewPtr& v, const std::wstring& msg) {
     size_t colon = msg.find(L':');
@@ -687,6 +741,9 @@ void OnMessage(const ViewPtr& v, const std::wstring& msg) {
         if (!_wcsnicmp(arg.c_str(), L"https://", 8) || !_wcsnicmp(arg.c_str(), L"http://", 7) ||
             !_wcsnicmp(arg.c_str(), L"mailto:", 7))
             ShellExecuteW(nullptr, L"open", arg.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (cmd == L"launch") {
+        // The button under a video that is not played here: open that file in its own program.
+        if (IsOtherVideo(v->file.c_str())) ShellExecuteW(nullptr, L"open", v->file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (cmd == L"bg") {
         unsigned rgb = wcstoul(arg.c_str(), nullptr, 16);
         G().bg = RGB(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF);
@@ -710,7 +767,8 @@ void OnProcessFailed(const ViewPtr& v, COREWEBVIEW2_PROCESS_FAILED_KIND kind) {
         v->web.Reset();
         v->env.Reset();
         G().env.Reset();
-        if (G().spare == v) G().spare.reset();
+        std::erase(G().spares, v);
+        if (G().warming == v) G().warming.reset();
         if (v->host) CreateWebView(v);
     }
 }
@@ -868,6 +926,20 @@ void CreateWebView(const ViewPtr& v) {
     if (FAILED(hr)) Fail(v, L"Starting WebView2", hr);
 }
 
+// A view takes a moment to start (a quarter of a second, more for the first one). With KeepWarm,
+// one is therefore always kept ready ahead of need: shortly after the last ready one was taken,
+// another is started in the background. Opening a file then never waits for a start, also when
+// several views are in use (Quick View and a Lister window, say).
+const UINT_PTR kWarmTimer = 1;
+void WarmUp() {
+    Globals& g = G();
+    if (!g.cfg.keepWarm || !g.spares.empty() || g.warming || !g.env) return;
+    g.warming = std::make_shared<View>();
+    g.warming->flags = g.lastFlags;
+    Log(L"starting a view ahead of need");
+    CreateWebView(g.warming);
+}
+
 // --- plugin window -----------------------------------------------------------
 
 LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -884,6 +956,12 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_SETFOCUS:
         if (v && v->ctrl) v->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return 0;
+    case WM_TIMER:
+        if (hwnd == G().park && wp == kWarmTimer) {
+            KillTimer(hwnd, wp);
+            WarmUp();
+        }
         return 0;
     case WM_JOB_DONE:
         FinishJob((Job*)lp);
@@ -1000,13 +1078,32 @@ bool HasExtension(const wchar_t* path, std::initializer_list<const wchar_t*> ext
 }
 
 bool IsMedia(const wchar_t* path) {
-    // What the browser engine plays. Not AVI: that is left to Total Commander's own player.
+    // What the browser engine plays.
     return HasExtension(path, {L".mp3", L".wav", L".flac", L".ogg", L".oga", L".opus", L".m4a", L".aac", L".weba",
                                L".mp4", L".m4v", L".webm", L".mov", L".mkv", L".ogv"});
 }
 
 
-// Whether the plugin shows this file: images it can decode, and text, of a reasonable size.
+// Video the browser engine cannot play. The plugin shows a still and the details of such a file
+// rather than leaving it to Total Commander's own player: once that is on screen, Total Commander
+// gives it the following files it can play too (MP4, MOV, ...) without asking the plugins.
+bool IsOtherVideo(const wchar_t* path) {
+    return HasExtension(path, {L".avi", L".wmv", L".mpg", L".mpeg"});
+}
+
+// For its ".." entry Total Commander hands over "<folder>\..\": that stands for the folder
+// the panel is in (what is shown is where one is), not for its parent.
+std::wstring RequestedPath(const wchar_t* file) {
+    std::wstring path = file;
+    for (const wchar_t* tail : {L"\\..\\", L"\\.."}) {
+        size_t length = wcslen(tail);
+        if (path.size() > length && !path.compare(path.size() - length, length, tail)) return path.substr(0, path.size() - length + 1);
+    }
+    return path;
+}
+
+// Whether the plugin shows this file: folders, media, documents and images it can show, and text,
+// of a reasonable size.
 // Everything else is left to Total Commander's own viewer. Also gives the file's size.
 bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -1031,8 +1128,15 @@ bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
         {{L".ico"}, starts("\0\0\1\0", 4)},           {{L".webp"}, starts("RIFF", 4) && starts("WEBP", 4, 8)},
         {{L".avif"}, starts("ftyp", 4, 4)},           {{L".psd", L".psb"}, starts("8BPS", 4)},
     };
-    if (IsMedia(path)) return true;   // streamed by the browser, so of any size, as is a PDF
+    if (IsMedia(path) || IsOtherVideo(path)) return true;   // streamed by the browser, so of any size, as is a PDF
     if (HasExtension(path, {L".pdf"})) return n >= 5 && !memcmp(head, "%PDF-", 5);
+    // Office documents (zip containers, read by the page) and fonts: they must be what they say.
+    if (HasExtension(path, {L".docx", L".docm", L".xlsx", L".xlsm", L".pptx", L".odt", L".ods"}))
+        return starts("PK\3\4", 4) && *fileSize <= G().cfg.maxImageBytes;
+    if (HasExtension(path, {L".rtf"}) && starts("{\\rtf", 5)) return *fileSize <= G().cfg.maxImageBytes;
+    if (HasExtension(path, {L".ttf", L".otf", L".woff", L".woff2"}))
+        return (starts("\0\1\0\0", 4) || starts("OTTO", 4) || starts("true", 4) || starts("wOFF", 4) || starts("wOF2", 4)) &&
+               *fileSize <= G().cfg.maxImageBytes;
     for (const auto& kind : kinds)
         if (HasExtension(path, kind.extensions)) return kind.genuine && *fileSize <= G().cfg.maxImageBytes;
     // Images that need one of Windows' codecs, which may or may not be installed (HEIC).
@@ -1062,6 +1166,7 @@ void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags) {
     ++*v.epoch;
     v.size = size;
     v.flags = flags;
+    G().lastFlags = flags;
     v.loadId = ++G().loadSeq;
     v.crashed = false;
     Log(L"show #%d %ls (flags %d)", v.loadId, v.file.c_str(), flags);
@@ -1081,7 +1186,8 @@ View* FindView(HWND listWin) {
 EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     ULONGLONG size = 0;
     if (!Init()) return nullptr;
-    if (!Acceptable(file, &size)) {
+    std::wstring path = RequestedPath(file);
+    if (!Acceptable(path.c_str(), &size)) {
         Log(L"declined %ls", file);
         return nullptr;
     }
@@ -1091,14 +1197,18 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
                                 parent, nullptr, g_inst, nullptr);
     if (!hwnd) return nullptr;
 
-    ViewPtr v = std::move(G().spare);
-    G().spare.reset();
+    ViewPtr v;
+    if (!G().spares.empty()) {   // the one parked last: it has the most in its caches
+        v = G().spares.back();
+        G().spares.pop_back();
+    }
     bool reused = v != nullptr;
     if (!v) v = std::make_shared<View>();
     G().hosts[hwnd] = v;
     Attach(v, hwnd);
-    ShowFile(*v, file, size, flags);
+    ShowFile(*v, path.c_str(), size, flags);
     if (!reused) CreateWebView(v);
+    SetTimer(G().park, kWarmTimer, 1000, nullptr);   // have another view ready for the next window
     return hwnd;
 }
 
@@ -1110,11 +1220,12 @@ EXPORT int __stdcall ListLoadNextW(HWND, HWND listWin, WCHAR* file, int flags) {
     View* v = FindView(listWin);
     ULONGLONG size = 0;
     if (!v) return LISTPLUGIN_ERROR;
-    if (!Acceptable(file, &size)) {
+    std::wstring path = RequestedPath(file);
+    if (!Acceptable(path.c_str(), &size)) {
         Log(L"declined %ls", file);
         return LISTPLUGIN_ERROR;
     }
-    ShowFile(*v, file, size, flags);
+    ShowFile(*v, path.c_str(), size, flags);
     return LISTPLUGIN_OK;
 }
 
@@ -1186,8 +1297,11 @@ EXPORT void __stdcall ListSetDefaultParams(ListDefaultParamStruct*) {}
 EXPORT int __stdcall TcvDebugEval(HWND listWin, const wchar_t* script, void(__stdcall* done)(const wchar_t* json)) {
     View* v = FindView(listWin);
     if (!v || !v->web) return LISTPLUGIN_ERROR;
-    if (!wcsncmp(script, L"cdp:", 4))   // a DevTools protocol method, e.g. cdp:Page.crash to test crash recovery
-        return SUCCEEDED(v->web->CallDevToolsProtocolMethod(script + 4, L"{}", nullptr)) ? LISTPLUGIN_OK : LISTPLUGIN_ERROR;
+    if (!wcsncmp(script, L"cdp:", 4)) {   // a DevTools protocol method, e.g. cdp:Page.crash to test crash recovery; "cdp:Method {parameters}"
+        std::wstring method = script + 4, parameters = L"{}";
+        if (size_t space = method.find(L' '); space != std::wstring::npos) parameters = method.substr(space + 1), method.resize(space);
+        return SUCCEEDED(v->web->CallDevToolsProtocolMethod(method.c_str(), parameters.c_str(), nullptr)) ? LISTPLUGIN_OK : LISTPLUGIN_ERROR;
+    }
     HRESULT hr = v->web->ExecuteScript(
         script, MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler>([done](HRESULT hr, LPCWSTR json) -> HRESULT {
                     done(SUCCEEDED(hr) ? json : nullptr);
