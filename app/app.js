@@ -40,7 +40,10 @@ const MODE_BY_EXT = {
 };
 const MODE_BY_FENCE = { 'c++': 'c_cpp', 'c#': 'csharp', shell: 'sh', zsh: 'sh', console: 'sh', pwsh: 'powershell', docker: 'dockerfile', text: 'text', plaintext: 'text' };
 
-const settings = { theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252, background: '', backgroundAuto: false, dark: true, statusBackground: '', statusForeground: '' };
+const settings = {
+    theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252, background: '', backgroundAuto: false, dark: true,
+    statusBackground: '', statusForeground: '', dateFormat: 'yyyy-MM-dd', timeFormat: 'HH:mm',
+};
 const state = {
     id: 0,           // id of the latest load request (0: nothing to show)
     loadedId: 0,     // id of the request that is on screen
@@ -48,7 +51,7 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | message
+    pane: '',        // editor | preview | table | image | folder | message
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -427,7 +430,7 @@ async function showImage() {
     state.fit = store.get('image.fit') === '1';
     state.checker = store.get('image.checker') !== '0';
     layoutImage();
-    $('image').scrollTo($('image').scrollWidth, 0);   // a picture larger than the view shows its top right corner
+    $('image').scrollTo(0, 0);
 }
 
 // Sizes the picture. 100 % is one image pixel per screen pixel, whatever the display scaling;
@@ -469,7 +472,7 @@ function setFit(fit) {
     store.set('image.fit', fit ? '1' : '0');
     if (!fit) state.zoom = 1;
     layoutImage();
-    if (!fit) $('image').scrollTo($('image').scrollWidth, 0);
+    if (!fit) $('image').scrollTo(0, 0);
 }
 
 function setChecker(checker) {
@@ -493,6 +496,138 @@ function setChecker(checker) {
     for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => box.classList.remove('panning'));
     box.addEventListener('scroll', () => reportPercent());
     window.addEventListener('resize', () => state.pane === 'image' && layoutImage());
+}
+
+// --- folders -----------------------------------------------------------------
+
+const ATTRIBUTES = [[0x1, 'read-only'], [0x2, 'hidden'], [0x4, 'system'], [0x400, 'link'], [0x800, 'compressed'], [0x4000, 'encrypted']];
+// Dates as Windows is set up to write them (the plugin passes its short date and time patterns),
+// i.e. as Total Commander's file panels show them.
+function formatDate(ms) {
+    if (!(ms > 0)) return '';
+    const d = new Date(ms), two = n => String(n).padStart(2, '0'), hour = d.getHours() % 12 || 12;
+    const parts = {
+        yyyy: d.getFullYear(), yy: two(d.getFullYear() % 100), MMMM: d.toLocaleString(undefined, { month: 'long' }),
+        MMM: d.toLocaleString(undefined, { month: 'short' }), MM: two(d.getMonth() + 1), M: d.getMonth() + 1,
+        dd: two(d.getDate()), d: d.getDate(), HH: two(d.getHours()), H: d.getHours(), hh: two(hour), h: hour,
+        mm: two(d.getMinutes()), ss: two(d.getSeconds()), tt: d.getHours() < 12 ? 'AM' : 'PM',
+    };
+    return `${settings.dateFormat} ${settings.timeFormat}`.replace(/yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|hh|h|mm|ss|tt/g, token => parts[token]);
+}
+let folderTable = null;
+
+function closeFolder() {
+    if (folderTable) folderTable.destroy();
+    folderTable = null;
+}
+
+// A folder is shown by what it contains: the totals of everything below it, and its direct
+// children with the totals of each. The plugin lists the folder (/list/) and counts the
+// subfolders (/totals/) on background threads; the numbers fill in as they arrive.
+async function showFolder() {
+    const turn = renders;
+    const local = fileUrl(state.path).slice('/file/'.length);   // ends with a slash
+    await loadScript('vendor/tabulator/tabulator.min.js');
+    const response = await fetch('/list/' + local + '?' + state.id);
+    if (!response.ok) throw new Error('cannot read the folder');
+    const listing = await response.json();
+    if (turn !== renders) return;
+
+    const rows = listing.entries.map((entry, id) => {
+        const dir = !!(entry.attributes & 0x10), link = dir && !!(entry.attributes & 0x400);
+        return { id, name: entry.name, dir, link, modified: entry.modified, bytes: dir ? null : entry.size, share: dir ? 0 : entry.size, files: null };
+    });
+    const queue = rows.filter(row => row.dir && !row.link);   // subfolders still to be counted
+    const direct = { folders: rows.filter(row => row.dir).length, files: rows.filter(row => !row.dir).length };
+    const totals = { files: direct.files, folders: direct.folders, bytes: rows.reduce((sum, row) => sum + (row.bytes || 0), 0), denied: 0 };
+    let pending = queue.length, largest = rows.reduce((max, row) => Math.max(max, row.bytes || 0), 0);
+
+    const summarize = () => {
+        const counting = pending ? ' (counting…)' : '';
+        $('fd-contains').textContent = `${plural(direct.folders, 'folder')}, ${plural(direct.files, 'file')}`;
+        $('fd-total').textContent = `${plural(totals.files, 'file')}, ${plural(totals.folders, 'folder')}${counting}` +
+            (totals.denied ? `; ${plural(totals.denied, 'folder')} could not be read` : '');
+        $('fd-size').textContent = formatSize(totals.bytes) + (totals.bytes >= 1024 ? ` (${totals.bytes.toLocaleString('en-US')} bytes)` : '') + counting;
+        state.size = totals.bytes;
+        state.info = `${plural(totals.files, 'file')}, ${plural(totals.folders, 'folder')}${pending ? ', counting…' : ''}`;
+        updateStatus();
+    };
+    const attributes = ATTRIBUTES.filter(([bit]) => listing.attributes & bit).map(([, name]) => name);
+    $('fd-name').textContent = state.name;
+    $('fd-path').textContent = state.path;
+    $('fd-modified').textContent = formatDate(listing.modified);
+    $('fd-created').textContent = formatDate(listing.created);
+    $('fd-attributes').textContent = attributes.join(', ');
+    $('fd-attributes').hidden = $('fd-attributes-label').hidden = !attributes.length;
+
+    closeFolder();
+    show('folder');   // Tabulator measures its container, so that has to be visible first
+    folderTable = new Tabulator($('fd-grid'), {
+        data: rows,
+        index: 'id',
+        height: '100%',
+        layout: 'fitColumns',
+        placeholder: 'This folder is empty',
+        selectableRows: 1,
+        columnDefaults: { headerSortTristate: true },
+        columns: [
+            {   // folders first, as in the file panel
+                title: 'Name', field: 'name', widthGrow: 3, minWidth: 140,
+                formatter: cell => {
+                    const row = cell.getData(), span = document.createElement('span');
+                    span.className = row.link ? 'fd-link' : row.dir ? 'fd-dir' : 'fd-file';
+                    span.textContent = row.name;
+                    return span;
+                },
+                sorter: (a, b, aRow, bRow, column, dir) => aRow.getData().dir !== bRow.getData().dir ?
+                    (aRow.getData().dir ? -1 : 1) * (dir === 'asc' ? 1 : -1) : a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+            },
+            {
+                title: 'Size', field: 'bytes', width: 92, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', sorterParams: { alignEmptyValues: 'bottom' },
+                formatter: cell => cell.getValue() == null ? (cell.getData().link ? 'link' : '…') : formatSize(cell.getValue()),
+            },
+            {   // the size once more, as a bar relative to the largest entry
+                title: '', field: 'share', width: 90, headerSort: false, formatter: 'progress',
+                formatterParams: () => ({ min: 0, max: largest || 1, color: 'color-mix(in srgb, var(--accent) 55%, transparent)' }),
+            },
+            {
+                title: 'Files', field: 'files', width: 78, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', sorterParams: { alignEmptyValues: 'bottom' },
+                formatter: cell => cell.getValue() == null ? '' : cell.getValue().toLocaleString('en-US'),
+            },
+            { title: 'Modified', field: 'modified', width: 150, sorter: 'number', formatter: cell => formatDate(cell.getValue()) },
+        ],
+        initialSort: [{ column: 'name', dir: 'asc' }],
+    });
+    summarize();
+    const built = folderTable;
+    await new Promise(resolve => built.on('tableBuilt', resolve));   // it cannot be updated or sorted before
+    if (turn !== renders || folderTable !== built) return;
+
+    // Count the subfolders, four at a time; when all are known, the largest entries come first.
+    const count = async () => {
+        for (let row; turn === renders && (row = queue.shift());) {
+            const result = await fetch('/totals/' + local + encodeURIComponent(row.name) + '/?' + state.id)
+                .then(response => response.ok ? response.json() : null).catch(() => null);
+            if (turn !== renders || !folderTable) return;
+            pending--;
+            if (result && result.complete) {
+                totals.files += result.files;
+                totals.folders += result.folders;
+                totals.bytes += result.bytes;
+                totals.denied += result.denied;
+                largest = Math.max(largest, result.bytes);
+                folderTable.updateData([{ id: row.id, bytes: result.bytes, share: result.bytes, files: result.files }]);
+            } else {
+                totals.denied++;
+            }
+            summarize();
+        }
+    };
+    Promise.all([count(), count(), count(), count()]).then(() => {
+        if (turn !== renders || !folderTable) return;
+        folderTable.setSort('bytes', 'desc');
+        folderTable.redraw(true);   // the bars are relative to the largest entry, which is known now
+    });
 }
 
 // --- JSON --------------------------------------------------------------------
@@ -557,12 +692,13 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'message']) $(id).hidden = id !== pane;
     if (pane !== 'table') closeTable();
     if (pane !== 'preview') $('article').innerHTML = '';
     if (pane !== 'image') closeImage();
+    if (pane !== 'folder') closeFolder();
     if (pane === 'editor') editor.focus();
-    if (pane === 'preview' || pane === 'image') $(pane).focus({ preventScroll: true });
+    if (pane === 'preview' || pane === 'image' || pane === 'folder') $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -608,7 +744,9 @@ async function render() {
         if (turn === renders) await showEditor(state.text, mode);
     };
     try {
-        if (formatted && state.kind === 'image') {
+        if (state.kind === 'folder') {
+            await showFolder();
+        } else if (formatted && state.kind === 'image') {
             await showImage();
         } else {
             await loadText();
@@ -620,7 +758,7 @@ async function render() {
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         post('log:' + state.name + ': ' + (e && e.stack || e));
         if (turn !== renders) return;
-        await (state.kind === 'image' && state.ext !== 'svg' ? Promise.reject() : asText()).catch(() => {
+        await (state.kind === 'folder' || (state.kind === 'image' && state.ext !== 'svg') ? Promise.reject() : asText()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
     }
@@ -632,9 +770,10 @@ async function load(msg) {
     renders++;
     const t0 = performance.now();
     state.path = msg.path;
-    state.name = msg.path.split('\\').pop();
-    state.ext = (/\.([^.]+)$/.exec(state.name) || ['', ''])[1].toLowerCase();
-    state.kind = kindOf(state.ext);
+    const folder = msg.path.endsWith('\\');   // the plugin hands over folders with a trailing backslash
+    state.name = msg.path.replace(/\\$/, '').split('\\').pop();
+    state.ext = folder ? '' : (/\.([^.]+)$/.exec(state.name) || ['', ''])[1].toLowerCase();
+    state.kind = folder ? 'folder' : kindOf(state.ext);
     state.size = msg.size;
     state.text = state.encoding = state.eol = '';
     state.textId = 0;
@@ -663,7 +802,8 @@ function clear() {
 
 const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 const LANGUAGE_NAMES = { text: 'Plain Text', powershell: 'PowerShell', batchfile: 'Batch File', c_cpp: 'C++', golang: 'Go', sh: 'Shell Script', typescript: 'TypeScript', toml: 'TOML' };
-const formatSize = n => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const formatSize = n => n < 1024 ? `${n} bytes` : n < 2 ** 20 ? `${(n / 1024).toFixed(1)} KB` : n < 2 ** 30 ? `${(n / 2 ** 20).toFixed(1)} MB` :
+    n < 2 ** 40 ? `${(n / 2 ** 30).toFixed(2)} GB` : `${(n / 2 ** 40).toFixed(2)} TB`;
 
 function updateStatus() {
     const file = state.id && state.pane !== 'message';
@@ -683,7 +823,7 @@ function updateStatus() {
     $('st-enc').textContent = file ? state.encoding : '';
     $('st-eol').textContent = file ? state.eol : '';
     const mode = state.kind === 'json' ? modelist.modesByName.json : modelist.modesByName[MODE_BY_EXT[state.ext]] || modelist.getModeForPath(state.name);
-    $('st-lang').textContent = !file ? '' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
+    $('st-lang').textContent = !file ? '' : state.pane === 'folder' ? 'Folder' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
         state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
@@ -718,7 +858,8 @@ $('st-zoom').addEventListener('click', () => zoomImage(0));
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => state.pane === 'preview' || state.pane === 'image' ? $(state.pane) : state.pane === 'table' ? $('table').querySelector('.tabulator-tableholder') : null;
+const scroller = () => state.pane === 'preview' || state.pane === 'image' ? $(state.pane) :
+    state.pane === 'table' || state.pane === 'folder' ? $(state.pane).querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
     let percent = 100;

@@ -11,19 +11,25 @@ files the way Sublime Text does, and images, in Lister (F3) and in the Quick Vie
 | CSV / TSV | Sortable **table**, or raw |
 | JSON | Re-indented and foldable, or raw |
 | Images (`png`, `jpg`, `gif`, `bmp`, `ico`, `webp`, `avif`, `svg`, `tiff`, `heic`, `psd`) | The picture at 100 %, zoomable; `svg` also as source |
+| Folders | What they contain: totals, and the children by size |
 
 The status bar switches between the formatted and the raw view (remembered per kind of file)
 and shows size, encoding, line endings and language.
 
-Images are shown in the top right corner at 100 %: one image pixel per screen pixel, whatever
-the display scaling. A picture larger than the view opens on its top right corner and can be
-dragged or scrolled; **Fit** shrinks it to the view (Lister's own "fit to window" option
-switches it too). Transparent areas get a checkerboard, which
-**Checker** switches off (then the view's background shows through). Animated GIFs play. The
-status bar gives the size in pixels, the colour format, frames / icon sizes / layers, the
-resolution if the file states one, the file size and the zoom. TIFF, HEIC and JPEG XR are
-decoded by the codecs installed in Windows (a file Windows cannot decode is left to Total
-Commander); of a Photoshop file the flattened image stored in it is shown.
+Images are shown in the top left corner at 100 %: one image pixel per screen pixel, whatever
+the display scaling. A picture larger than the view can be dragged or scrolled; **Fit** shrinks
+it to the view (Lister's own "fit to window" option switches it too). Transparent areas get a
+checkerboard, which **Checker** switches off (then the view's background shows through).
+Animated GIFs play. The status bar gives the size in pixels, the colour format, frames / icon
+sizes / layers, the resolution if the file states one, the file size and the zoom. TIFF, HEIC
+and JPEG XR are decoded by the codecs installed in Windows (a file Windows cannot decode is
+left to Total Commander); of a Photoshop file the flattened image stored in it is shown.
+
+A folder is shown with its path, what it contains directly, the number of files and folders
+below it and their total size, its dates and attributes, and a list of its children with the
+size of each (a subfolder's is that of everything in it), the largest first once all are
+counted. Counting happens in the background and stops when you move on; links to other folders
+are listed but not followed.
 
 ## Install
 
@@ -36,7 +42,10 @@ Total Commander only sends the plugin the extensions in its *detect string*, sho
 dialog: about 145 by default (the common languages, text formats and image formats, see
 `kExtensions` in `src/tcviewer.cpp`). Edit it there to add or remove file types; an extension
 without a grammar is shown as plain text. Keep the `MULTIMEDIA` at its start: without it Total
-Commander shows images and `.ts` / `.mts` files itself without asking the plugin. Files the
+Commander shows images and `.ts` / `.mts` files itself without asking the plugin. The term
+`EXT=""` stands for folders (which have no extension for Total Commander, whatever their name)
+and for files without one, such as `Dockerfile` or `LICENSE`; remove it to get Total
+Commander's own folder summary back. Files the
 plugin cannot show are left to Total Commander's built-in viewer: other binary files, text
 larger than `MaxFileSizeMB`, images larger than `MaxImageSizeMB` or whose content is not what
 the extension says. Requires the WebView2 runtime (part of Windows 11).
@@ -124,7 +133,7 @@ actions given on the command line (load, next, close, script in the page, screen
     test/run.sh "load:@S\guide.md" "until:tcv.state.loadedId==1" "shot:@B\guide.png" close
 
 `test/corpus.sh` runs every file in `test/samples` and `test/preview_samples` through the
-harness: text, code and images must be shown, everything else (audio, video, archives, Office
+harness: folders, text, code and images must be shown, everything else (audio, video, archives, Office
 files, PDF, and files that are not what their extension says) must be declined so that Total
 Commander shows it itself.
 
@@ -133,7 +142,7 @@ at the end. Your own configuration is only read:
 
 - `test/tc-smoke.sh` opens a sample in the standalone Lister (with a minimal throwaway
   configuration) and passes if the file is shown and a forwarded Esc closes it.
-- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over the text, code
+- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over folders and the text, code
   and image files of `test/preview_samples` and checks that the plugin showed exactly those in
   its detect string. Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
   crops, pixel colours, the window tree), which is how the colours and the footer were matched.

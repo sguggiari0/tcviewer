@@ -48,6 +48,11 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 .ace_editor .ace_fold-widget { opacity: .7; }
 .ace_editor .ace_cursor-layer { display: none; }   /* a viewer has no caret */
 .ace-monokai .ace_variable.ace_language { color: #fd971f; font-style: italic; }   /* self / this, as in Sublime's Monokai */
+/* A folded region is marked as in Sublime Text, by a small pale pill with three dots (Ace draws
+   a boxed double arrow in a colour of the theme). The element keeps the width of the three
+   characters it stands for, so that the text behind it stays where Ace expects it. */
+.ace_editor .ace_fold, .ace_editor .ace_fold:hover { box-sizing: border-box; width: 3ch; height: 0.7em; margin: 0; padding: 0 0.3ch; border: 0; border-radius: 0.3em; vertical-align: middle; background: radial-gradient(circle, var(--bg) 0 1.1px, transparent 1.7px) center / 30% 100% repeat-x content-box, #e3d26f content-box; }
+.ace_editor .ace_fold:hover { background-color: #f4e58c; }
 .ace_search { font-family: "Segoe UI", system-ui, sans-serif; }
 
 /* --- Markdown preview ---------------------------------------------------- */
@@ -65,23 +70,23 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 .markdown-body a { cursor: pointer; }
 
 /* --- CSV table (Tabulator) ----------------------------------------------- */
-#table .tabulator { height: 100%; background: var(--bg); border: 0; font: var(--font-px) var(--mono); color: var(--fg); }
-#table .tabulator .tabulator-header { background: var(--panel); color: var(--fg); border-bottom: 1px solid var(--border); font-weight: 600; }
-#table .tabulator .tabulator-header .tabulator-col { background: var(--panel); border-right: 1px solid var(--border); }
-#table .tabulator .tabulator-header .tabulator-col.tabulator-sortable.tabulator-col-sorter-element:hover { background: var(--hover); }
-#table .tabulator .tabulator-header .tabulator-col .tabulator-col-content { padding: 5px 8px; }
-#table .tabulator .tabulator-col .tabulator-arrow { border-bottom-color: var(--dim) !important; border-top-color: var(--dim) !important; }
-#table .tabulator .tabulator-col[aria-sort="ascending"] .tabulator-arrow { border-bottom-color: var(--accent) !important; }
-#table .tabulator .tabulator-col[aria-sort="descending"] .tabulator-arrow { border-top-color: var(--accent) !important; }
-#table .tabulator .tabulator-tableholder, #table .tabulator .tabulator-tableholder .tabulator-table { background: var(--bg); color: var(--fg); }
-#table .tabulator .tabulator-row { background: var(--bg); color: var(--fg); border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); min-height: 0; }
-#table .tabulator .tabulator-row.tabulator-row-even { background: color-mix(in srgb, var(--fg) 3%, var(--bg)); }
-#table .tabulator .tabulator-row.tabulator-selectable:hover { background: var(--hover); cursor: default; }
-#table .tabulator .tabulator-row.tabulator-selected, #table .tabulator .tabulator-row.tabulator-selected:hover { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); }
-#table .tabulator .tabulator-row .tabulator-cell { padding: 3px 8px; border-right: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); user-select: text; }
-#table .tabulator .tabulator-row .tabulator-cell.rownum, #table .tabulator .tabulator-header .tabulator-col.rownum { background: var(--bg); color: var(--dim); border-right: 1px solid var(--border); }
-#table .tabulator .tabulator-row .tabulator-cell.tabulator-frozen.tabulator-frozen-left { border-right: 1px solid var(--border); }
-#table .tabulator .tabulator-placeholder span { color: var(--dim); }
+#main .tabulator { height: 100%; background: var(--bg); border: 0; font: var(--font-px) var(--mono); color: var(--fg); }
+#main .tabulator .tabulator-header { background: var(--panel); color: var(--fg); border-bottom: 1px solid var(--border); font-weight: 600; }
+#main .tabulator .tabulator-header .tabulator-col { background: var(--panel); border-right: 1px solid var(--border); }
+#main .tabulator .tabulator-header .tabulator-col.tabulator-sortable.tabulator-col-sorter-element:hover { background: var(--hover); }
+#main .tabulator .tabulator-header .tabulator-col .tabulator-col-content { padding: 5px 8px; }
+#main .tabulator .tabulator-col .tabulator-arrow { border-bottom-color: var(--dim) !important; border-top-color: var(--dim) !important; }
+#main .tabulator .tabulator-col[aria-sort="ascending"] .tabulator-arrow { border-bottom-color: var(--accent) !important; }
+#main .tabulator .tabulator-col[aria-sort="descending"] .tabulator-arrow { border-top-color: var(--accent) !important; }
+#main .tabulator .tabulator-tableholder, #main .tabulator .tabulator-tableholder .tabulator-table { background: var(--bg); color: var(--fg); }
+#main .tabulator .tabulator-row { background: var(--bg); color: var(--fg); border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); min-height: 0; }
+#main .tabulator .tabulator-row.tabulator-row-even { background: color-mix(in srgb, var(--fg) 3%, var(--bg)); }
+#main .tabulator .tabulator-row.tabulator-selectable:hover { background: var(--hover); cursor: default; }
+#main .tabulator .tabulator-row.tabulator-selected, #main .tabulator .tabulator-row.tabulator-selected:hover { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); }
+#main .tabulator .tabulator-row .tabulator-cell { padding: 3px 8px; border-right: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); user-select: text; }
+#main .tabulator .tabulator-row .tabulator-cell.rownum, #main .tabulator .tabulator-header .tabulator-col.rownum { background: var(--bg); color: var(--dim); border-right: 1px solid var(--border); }
+#main .tabulator .tabulator-row .tabulator-cell.tabulator-frozen.tabulator-frozen-left { border-right: 1px solid var(--border); }
+#main .tabulator .tabulator-placeholder span { color: var(--dim); }
 
 /* --- find box (Ctrl+F in the editor) -------------------------------------- */
 .ace_search { background: var(--panel); border-color: var(--border); color: var(--fg); }
@@ -91,9 +96,26 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 .ace_button.checked { border-color: var(--accent); }
 .ace_search_counter { color: var(--dim); }
 
-/* --- image view: the picture sits in the top right corner; scrollable when larger ---- */
+/* --- image view: the picture sits in the top left corner; scrollable when larger ----- */
 #image { display: flex; align-items: flex-start; overflow: auto; outline: none; }
 #image.pannable { cursor: grab; }
 #image.panning { cursor: grabbing; }
-#picture { flex: none; margin-left: auto; user-select: none; -webkit-user-drag: none; }
+#picture { flex: none; user-select: none; -webkit-user-drag: none; }
 #picture.checker { background: repeating-conic-gradient(#fff 0 25%, #ccc 0 50%) 0 0 / 16px 16px; }
+
+/* --- folder view: a summary, and below it the folder's children (Tabulator) ------------ */
+#folder { display: flex; flex-direction: column; outline: none; font: 9pt "Segoe UI", system-ui, sans-serif; }
+#fd-head { flex: none; padding: 14px 18px 12px; }
+#fd-name { font-size: 15pt; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#fd-path { margin: 2px 0 10px; color: var(--dim); overflow-wrap: anywhere; user-select: text; }
+#fd-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0; }
+#fd-facts dt { color: var(--dim); }
+#fd-facts dd { margin: 0; user-select: text; }
+#fd-grid { flex: 1; min-height: 0; border-top: 1px solid var(--border); }
+#folder .tabulator { font: 9pt "Segoe UI", system-ui, sans-serif; }
+#folder .tabulator .tabulator-row .tabulator-cell { padding: 4px 8px; border-right: 0; }
+#folder .tabulator .tabulator-header .tabulator-col { border-right: 0; }
+.fd-dir::before, .fd-link::before, .fd-file::before { content: ""; display: inline-block; width: 16px; height: 13px; margin-right: 7px; vertical-align: -2px; background: no-repeat center / contain; }
+.fd-dir::before, .fd-link::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 13'><path fill='%23dcb862' d='M0 2A1.5 1.5 0 0 1 1.5.5h4.2l1.6 1.8h7.2A1.5 1.5 0 0 1 16 3.8V11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 0 11z'/></svg>"); }
+.fd-link::before { opacity: .5; }
+.fd-file::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 13'><path fill='none' stroke='%23909088' d='M4.5.5h4.8l2.2 2.3v9.7h-7z M9.3.5v2.3h2.2'/></svg>"); }

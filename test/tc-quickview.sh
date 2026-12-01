@@ -16,15 +16,20 @@ cd "$(dirname "$0")/.."
 . test/tc-config.sh
 mkdir -p build/tc/files
 cp ${TCV_FILES:-test/preview_samples/text/* test/preview_samples/code/* test/preview_samples/images/*} build/tc/files/
+# Folders to look at: one with content, and two whose names look like they had an extension.
+mkdir -p build/tc/files/folder/nested build/tc/files/folder.v2 build/tc/files/.dotfolder
+cp test/samples/*.md test/samples/*.py build/tc/files/folder/
+cp test/samples/*.txt build/tc/files/folder/nested/
 
 args=()
 for a in "$@"; do args+=("${a//@B/$R\\build}"); done
 [ ${#args[@]} -gt 0 ] || args=("wait:3000" "shot:$R\\build\\tc-quickview.png")
 if [ "${1:-}" = walk ]; then
-    # Move the cursor over every file, as when browsing with Quick View open (2055 = cm_GoToNext).
-    args=("wait:2500")
+    # Move the cursor over every entry, as when browsing with Quick View open: from the first one
+    # (2049 = cm_GoToFirstEntry, the ".."), down over the folders and the files (2055 = cm_GoToNext).
+    args=("wait:2500" "cmd:2049" "wait:500")
     # 800 ms each: the first Photoshop file needs most of that, to load its reader library.
-    for _ in build/tc/files/*; do args+=("cmd:2055" "wait:800"); done
+    for _ in build/tc/files/* build/tc/files/.[!.]*; do args+=("cmd:2055" "wait:800"); done
 fi
 
 # 2050 = cm_GoToFirstFile, 304 = cm_SrcQuickView
@@ -38,6 +43,7 @@ if [ "${1:-}" = walk ]; then
     for f in build/tc/files/*; do
         name="${f##*/}"
         ext=""; case "$name" in *.*) ext="${name##*.}" ;; esac
+        [ -d "$f" ] && ext=""   # for Total Commander a folder has no extension, whatever its name
         expect=no; echo "$detect" | grep -qi "EXT=\"$ext\"" && expect=yes
         shown=no; grep -qF " $name shown" build/tc/plugin.log 2>/dev/null && shown=yes
         [ $expect = $shown ] && result=ok || { result=FAIL; status=1; }

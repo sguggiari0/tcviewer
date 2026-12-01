@@ -19,6 +19,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <functional>
@@ -217,6 +218,8 @@ struct View {
     int flags = 0;
     int loadId = 0;
     std::wstring error;        // why there is no WebView2; painted by the host window
+    // Moves on whenever the view turns to another file; lets background work for the old one stop.
+    std::shared_ptr<std::atomic<long>> epoch = std::make_shared<std::atomic<long>>(0);
 
     ~View() {
         if (ctrl) ctrl->Close();
@@ -263,7 +266,11 @@ void SendInit(View& v) {
     bool dark = (v.flags & lcp_darkmode) != 0;
     bool fromPanel = !_wcsicmp(c.background.c_str(), L"auto");
     v.sentDark = dark;
+    wchar_t dateFormat[80] = L"yyyy-MM-dd", timeFormat[80] = L"HH:mm";   // as set in Windows, e.g. dd-MM-yyyy
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTDATE, dateFormat, ARRAYSIZE(dateFormat));
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, timeFormat, ARRAYSIZE(timeFormat));
     PostJson(v, L"{\"type\":\"init\",\"theme\":" + Json(c.theme) + L",\"fontFamily\":" + Json(c.fontFamily) +
+                    L",\"dateFormat\":" + Json(dateFormat) + L",\"timeFormat\":" + Json(timeFormat) +
                     L",\"background\":" + Json(fromPanel ? TcColor(dark, L"BackColor") : c.background) +
                     L",\"statusBackground\":" + Json(dark ? TcColor(true, L"DarkBackground") : L"") +
                     L",\"statusForeground\":" + Json(dark ? TcColor(true, L"DarkForeground") : L"") +
@@ -298,6 +305,8 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   file/<path>    a local file as it is
 //   info/<path>    details of an image file, as JSON
 //   png/<path>     an image file converted to PNG (for formats the browser cannot decode)
+//   list/<path>    what is directly in a folder, as JSON
+//   totals/<path>  the number and size of all files below a folder, as JSON
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
 struct Target {
     std::wstring route, path;
@@ -314,9 +323,9 @@ Target ParseUrl(const std::wstring& url) {
     std::wstring route = p.substr(0, slash);
     p.erase(0, slash + 1);
     if (route == L"app") return {route, g_dir + L"app\\" + p};
-    if (route != L"file" && route != L"info" && route != L"png") return {};
+    if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals") return {};
     if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
-    if (p.size() > 3 && p[1] == L':' && p[2] == L'\\') return {route, p};
+    if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p};   // from "C:\" on
     return {};
 }
 
@@ -372,7 +381,7 @@ std::wstring ImageInfo(const std::wstring& path) {
 }
 
 // Decodes the first frame of an image and encodes it as PNG.
-bool ConvertToPng(const std::wstring& path, std::vector<BYTE>& png) {
+bool ConvertToPng(const std::wstring& path, std::string& png) {
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmapFrameDecode> frame;
     ComPtr<IWICBitmapEncoder> encoder;
@@ -391,12 +400,86 @@ bool ConvertToPng(const std::wstring& path, std::vector<BYTE>& png) {
         FAILED(out->WriteSource(frame.Get(), nullptr)) || FAILED(out->Commit()) || FAILED(encoder->Commit()) ||
         FAILED(GetHGlobalFromStream(stream.Get(), &memory)) || FAILED(stream->Stat(&stat, STATFLAG_NONAME)))
         return false;
-    const BYTE* data = (const BYTE*)GlobalLock(memory);
+    const char* data = (const char*)GlobalLock(memory);
     if (!data) return false;
-    png.assign(data, data + (size_t)stat.cbSize.QuadPart);
+    png.assign(data, (size_t)stat.cbSize.QuadPart);
     GlobalUnlock(memory);
     return true;
 }
+
+// --- folders -------------------------------------------------------------------
+
+// The form in which the file functions take paths of any length.
+std::wstring LongPath(const std::wstring& path) {
+    return path.compare(0, 2, L"\\\\") == 0 ? L"\\\\?\\UNC\\" + path.substr(2) : L"\\\\?\\" + path;
+}
+
+// Milliseconds since 1970, as JavaScript counts time.
+long long UnixMs(const FILETIME& time) {
+    return (long long)((((ULONGLONG)time.dwHighDateTime << 32) | time.dwLowDateTime) / 10000) - 11644473600000ll;
+}
+
+HANDLE FindFirstIn(const std::wstring& folder, WIN32_FIND_DATAW* item) {   // folder ends with a backslash
+    return FindFirstFileExW((LongPath(folder) + L"*").c_str(), FindExInfoBasic, item, FindExSearchNameMatch, nullptr,
+                            FIND_FIRST_EX_LARGE_FETCH);
+}
+
+bool IsDotEntry(const WIN32_FIND_DATAW& item) {
+    return !wcscmp(item.cFileName, L".") || !wcscmp(item.cFileName, L"..");
+}
+
+// What is directly in a folder, as JSON; "" if the folder cannot be read.
+std::string ListFolder(const std::wstring& folder) {
+    WIN32_FILE_ATTRIBUTE_DATA self = {};
+    WIN32_FIND_DATAW item;
+    std::wstring plain = folder.size() > 3 ? folder.substr(0, folder.size() - 1) : folder;   // "C:\" keeps its backslash
+    GetFileAttributesExW(LongPath(plain).c_str(), GetFileExInfoStandard, &self);
+    HANDLE find = FindFirstIn(folder, &item);
+    if (find == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_NOT_FOUND) return "";
+    std::wstring json = Format(L"{\"created\":%lld,\"modified\":%lld,\"attributes\":%lu,\"entries\":[",
+                               UnixMs(self.ftCreationTime), UnixMs(self.ftLastWriteTime), self.dwFileAttributes);
+    bool first = true;
+    for (BOOL more = find != INVALID_HANDLE_VALUE; more; more = FindNextFileW(find, &item)) {
+        if (IsDotEntry(item)) continue;
+        json += Format(L"%ls{\"size\":%llu,\"modified\":%lld,\"attributes\":%lu,\"name\":", first ? L"" : L",",
+                       ((ULONGLONG)item.nFileSizeHigh << 32) | item.nFileSizeLow, UnixMs(item.ftLastWriteTime), item.dwFileAttributes) +
+                Json(item.cFileName) + L"}";
+        first = false;
+    }
+    if (find != INVALID_HANDLE_VALUE) FindClose(find);
+    return Utf8(json + L"]}");
+}
+
+// Counts everything below a folder, as JSON. Links to other folders are counted but not
+// followed. Gives up (complete: false) when `epoch` moves on: the view shows something else.
+std::string FolderTotals(const std::wstring& folder, const std::atomic<long>& epoch, long mine) {
+    ULONGLONG files = 0, folders = 0, bytes = 0, denied = 0;
+    std::vector<std::wstring> pending{folder};
+    while (!pending.empty() && epoch.load() == mine) {
+        std::wstring current = std::move(pending.back());
+        pending.pop_back();
+        WIN32_FIND_DATAW item;
+        HANDLE find = FindFirstIn(current, &item);
+        if (find == INVALID_HANDLE_VALUE) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) denied++;
+            continue;
+        }
+        do {
+            if (!(item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                files++;
+                bytes += ((ULONGLONG)item.nFileSizeHigh << 32) | item.nFileSizeLow;
+            } else if (!IsDotEntry(item)) {
+                folders++;
+                if (!(item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) pending.push_back(current + item.cFileName + L"\\");
+            }
+        } while (FindNextFileW(find, &item));
+        FindClose(find);
+    }
+    return Utf8(Format(L"{\"files\":%llu,\"folders\":%llu,\"bytes\":%llu,\"denied\":%llu,\"complete\":%ls}", files, folders, bytes,
+                       denied, pending.empty() ? L"true" : L"false"));
+}
+
+// --- answering requests ----------------------------------------------------------
 
 void Respond(ICoreWebView2Environment* env, ICoreWebView2WebResourceRequestedEventArgs* args, IStream* body, const wchar_t* type) {
     std::wstring headers = std::wstring(L"Cache-Control: no-store\r\nContent-Type: ") + (body ? type : L"text/plain");
@@ -405,30 +488,38 @@ void Respond(ICoreWebView2Environment* env, ICoreWebView2WebResourceRequestedEve
         args->put_Response(response.Get());
 }
 
-// A conversion to PNG can take seconds for a large image, so it runs on a thread of its own
-// while the request is deferred; the answer is then given back on the UI thread (WM_CONVERTED).
-const UINT WM_CONVERTED = WM_APP + 1;
-struct Conversion {
-    std::wstring path;
-    std::vector<BYTE> png;
+// Work that can take long (converting a large image, reading folders, possibly on a network
+// drive) runs on a thread of its own while the request is deferred; the answer is then given
+// on the UI thread (WM_JOB_DONE).
+const UINT WM_JOB_DONE = WM_APP + 1;
+struct Job {
+    Target target;
+    std::shared_ptr<std::atomic<long>> epoch;   // of the view that asked, and its value then
+    long mine;
+    std::string body;                           // the answer; empty: not found
     ComPtr<ICoreWebView2Environment> env;
     ComPtr<ICoreWebView2WebResourceRequestedEventArgs> args;
     ComPtr<ICoreWebView2Deferral> deferral;
 };
 
-DWORD WINAPI ConvertThread(void* param) {
-    Conversion* job = (Conversion*)param;
+DWORD WINAPI JobThread(void* param) {
+    Job* job = (Job*)param;
     HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (!ConvertToPng(job->path, job->png)) job->png.clear();
+    if (job->target.route == L"png")
+        ConvertToPng(job->target.path, job->body);
+    else if (job->target.route == L"list")
+        job->body = ListFolder(job->target.path);
+    else
+        job->body = FolderTotals(job->target.path, *job->epoch, job->mine);
     if (SUCCEEDED(com)) CoUninitialize();
-    PostMessageW(G().park, WM_CONVERTED, 0, (LPARAM)job);
+    PostMessageW(G().park, WM_JOB_DONE, 0, (LPARAM)job);
     return 0;
 }
 
-void FinishConversion(Conversion* job) {
+void FinishJob(Job* job) {
     ComPtr<IStream> body;
-    if (!job->png.empty()) body.Attach(SHCreateMemStream(job->png.data(), (UINT)job->png.size()));
-    Respond(job->env.Get(), job->args.Get(), body.Get(), L"image/png");
+    if (!job->body.empty()) body.Attach(SHCreateMemStream((const BYTE*)job->body.data(), (UINT)job->body.size()));
+    Respond(job->env.Get(), job->args.Get(), body.Get(), job->target.route == L"png" ? L"image/png" : L"application/json");
     if (job->deferral) job->deferral->Complete();
     delete job;
 }
@@ -440,13 +531,13 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
     Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
 
-    if (target.route == L"png") {
-        Conversion* job = new Conversion{target.path, {}, v.env, args, nullptr};
-        HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, ConvertThread, job, 0, nullptr) : nullptr;
+    if (target.route == L"png" || target.route == L"list" || target.route == L"totals") {
+        Job* job = new Job{target, v.epoch, v.epoch->load(), {}, v.env, args, nullptr};
+        HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, JobThread, job, 0, nullptr) : nullptr;
         if (thread)
             CloseHandle(thread);
         else
-            FinishConversion(job);   // answers "not found"
+            FinishJob(job);   // answers "not found"
         return;
     }
     ComPtr<IStream> body;
@@ -481,6 +572,7 @@ void Attach(const ViewPtr& v, HWND host) {
 // for the next file, drop the others (~View closes the WebView2).
 void Park(const ViewPtr& v) {
     v->host = nullptr;
+    ++*v->epoch;
     v->file.clear();
     if (!v->ctrl || v->crashed || !G().cfg.keepWarm || G().spare) return;
     v->ctrl->put_IsVisible(FALSE);
@@ -705,8 +797,8 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETFOCUS:
         if (v && v->ctrl) v->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         return 0;
-    case WM_CONVERTED:
-        FinishConversion((Conversion*)lp);
+    case WM_JOB_DONE:
+        FinishJob((Job*)lp);
         return 0;
     case WM_ERASEBKGND:
         return 1;
@@ -824,6 +916,8 @@ bool HasExtension(const wchar_t* path, std::initializer_list<const wchar_t*> ext
 bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD attributes = GetFileAttributesW(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return true;   // a folder: its contents are shown
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size = {};
     BYTE head[8192];
@@ -867,6 +961,8 @@ std::wstring PlainPath(const wchar_t* path) {
 
 void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags) {
     v.file = PlainPath(file);
+    if (PathIsDirectoryW(file) && v.file.back() != L'\\') v.file += L'\\';   // the page tells a folder by this
+    ++*v.epoch;
     v.size = size;
     v.flags = flags;
     v.loadId = ++G().loadSeq;
@@ -887,7 +983,11 @@ View* FindView(HWND listWin) {
 
 EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     ULONGLONG size = 0;
-    if (!Init() || !Acceptable(file, &size)) return nullptr;
+    if (!Init()) return nullptr;
+    if (!Acceptable(file, &size)) {
+        Log(L"declined %ls", file);
+        return nullptr;
+    }
     RECT rc;
     GetClientRect(parent, &rc);
     HWND hwnd = CreateWindowExW(0, kHostClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, rc.right, rc.bottom,
@@ -912,7 +1012,11 @@ EXPORT HWND __stdcall ListLoad(HWND parent, char* file, int flags) {
 EXPORT int __stdcall ListLoadNextW(HWND, HWND listWin, WCHAR* file, int flags) {
     View* v = FindView(listWin);
     ULONGLONG size = 0;
-    if (!v || !Acceptable(file, &size)) return LISTPLUGIN_ERROR;
+    if (!v) return LISTPLUGIN_ERROR;
+    if (!Acceptable(file, &size)) {
+        Log(L"declined %ls", file);
+        return LISTPLUGIN_ERROR;
+    }
     ShowFile(*v, file, size, flags);
     return LISTPLUGIN_OK;
 }
@@ -928,7 +1032,8 @@ EXPORT void __stdcall ListCloseWindow(HWND listWin) {
 EXPORT void __stdcall ListGetDetectString(char* detectString, int maxlen) {
     // MULTIMEDIA: ask this plugin before Total Commander's own media handling, which otherwise
     // claims .ts and .mts (TypeScript here, but also video formats; those are binary and declined).
-    std::string s = "MULTIMEDIA & (FORCE";
+    // EXT="": folders (TC gives them no extension, whatever their name) and files without one.
+    std::string s = "MULTIMEDIA & (FORCE | EXT=\"\"";
     for (const char* ext : kExtensions) {
         std::string term = std::string(" | EXT=\"") + ext + "\"";
         if ((int)(s.size() + term.size() + 1) >= maxlen) break;   // never hand TC half a term

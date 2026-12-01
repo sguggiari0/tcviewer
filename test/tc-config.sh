@@ -29,14 +29,17 @@ if [ -f "$USER_CONFIG/wincmd.ini" ]; then
     done
     # The paths go in through the environment: awk -v would treat their backslashes as escapes.
     TCV_PLUGIN_PATH="$R\\build\\tcplugin\\$PLUGIN" TCV_HERE="$R\\build\\tc" TCV_THERE="$(cygpath -w "$USER_CONFIG")" \
-    TCV_DARK="${TCV_DARKMODE:-}" LC_ALL=C awk '
+    TCV_DARK="${TCV_DARKMODE:-}" TCV_DETECT_STRING="${TCV_DETECT:-}" LC_ALL=C awk '
         BEGIN { ORS = "\r\n"; plugin = ENVIRON["TCV_PLUGIN_PATH"]; here = ENVIRON["TCV_HERE"]
-                there = tolower(ENVIRON["TCV_THERE"]); dark = ENVIRON["TCV_DARK"] }
+                there = tolower(ENVIRON["TCV_THERE"]); dark = ENVIRON["TCV_DARK"]; detect = ENVIRON["TCV_DETECT_STRING"] }
         { sub(/\r$/, "") }
         /^\[/ {
             section = $0
             skip = (section == "[ListerPlugins]" || section == "[ListerPlugins64]" || section == "[lefttabs]" || section == "[righttabs]")
-            if (section == "[ListerPlugins]") { print; print "0=" plugin }
+            if (section == "[ListerPlugins]") {
+                print; print "0=" plugin
+                if (detect != "") print "0_detect=\"" detect "\""   # TCV_DETECT: a detect string to try instead of the one the plugin gives
+            }
         }
         skip { next }
         /^ThumbsLocation=/ { next }
