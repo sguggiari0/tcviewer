@@ -29,12 +29,14 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
    Measured in TC 11.58 at 150 %: a 29 px strip (19.33 CSS px) with a 1 px line on top and
    Segoe UI 9 pt text. In Quick View the lowest 3 px of that strip belong to the panel's frame,
    so the bar is 3 device px shorter, which makes its top line meet the one of the other panel.
-   Colours: TC's dark and light mode (not the editor's theme). --px is one device pixel. */
+   Colours: those of TC's footer, not of the editor's theme. Below are TC's defaults for light
+   and dark mode; in dark mode app.js replaces them with the colours configured in TC.
+   --px is one device pixel. */
 :root { --status-bg: #f0f0f0; --status-fg: #000; --status-line: #e5e5e5; --px: 1px; }
 :root.tc-dark { --status-bg: #202020; --status-fg: #dcdcdc; --status-line: #7e7e7e; }
 #status { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 14px; height: var(--status-height, 17.34px); padding: calc(3 * var(--px)) 8px 0 calc(2 * var(--px)); background: var(--status-bg); border-top: var(--px) solid var(--status-line); color: var(--status-fg); font: 9pt "Segoe UI", system-ui, sans-serif; white-space: nowrap; overflow: hidden; user-select: none; }
 #status span:empty { display: none; }
-#status button { all: unset; cursor: pointer; opacity: .5; }
+#status button { all: unset; cursor: pointer; opacity: .6; }
 #status button:hover { opacity: 1; text-decoration: underline; }
 #status button.on { opacity: 1; }
 #status .seg { display: flex; }

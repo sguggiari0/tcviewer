@@ -237,25 +237,28 @@ void SendLoad(View& v) {
                        (v.flags & lcp_wraptext) ? L"true" : L"false") + Json(v.file) + L"}");
 }
 
-// Total Commander's own panel background ([Colors] / [ColorsDark] BackColor in wincmd.ini) as
-// #rrggbb; "" if it is not configured there.
-std::wstring PanelBackground(bool dark) {
+// One of Total Commander's own colours, from the [Colors] or [ColorsDark] section of wincmd.ini,
+// as #rrggbb; "" if it is not configured there (then TC uses its default).
+std::wstring TcColor(bool dark, const wchar_t* key) {
     wchar_t ini[MAX_PATH], value[32], *end;
     if (!GetEnvironmentVariableW(L"COMMANDER_INI", ini, ARRAYSIZE(ini))) return L"";
-    GetPrivateProfileStringW(dark ? L"ColorsDark" : L"Colors", L"BackColor", L"", value, ARRAYSIZE(value), ini);
+    GetPrivateProfileStringW(dark ? L"ColorsDark" : L"Colors", key, L"", value, ARRAYSIZE(value), ini);
     long color = wcstol(value, &end, 10);
     if (end == value || color < 0) return L"";
     return Format(L"#%02x%02x%02x", GetRValue(color), GetGValue(color), GetBValue(color));
 }
 
-// Tells the page how to look: the settings, and what Total Commander looks like around it.
+// Tells the page how to look: the settings, and what Total Commander looks like around it
+// (the background of its file panels, and in dark mode the colours of their footer).
 void SendInit(View& v) {
     const Config& c = G().cfg;
     bool dark = (v.flags & lcp_darkmode) != 0;
     bool fromPanel = !_wcsicmp(c.background.c_str(), L"auto");
     v.sentDark = dark;
     PostJson(v, L"{\"type\":\"init\",\"theme\":" + Json(c.theme) + L",\"fontFamily\":" + Json(c.fontFamily) +
-                    L",\"background\":" + Json(fromPanel ? PanelBackground(dark) : c.background) +
+                    L",\"background\":" + Json(fromPanel ? TcColor(dark, L"BackColor") : c.background) +
+                    L",\"statusBackground\":" + Json(dark ? TcColor(true, L"DarkBackground") : L"") +
+                    L",\"statusForeground\":" + Json(dark ? TcColor(true, L"DarkForeground") : L"") +
                     Format(L",\"backgroundAuto\":%ls,\"dark\":%ls,\"fontSize\":%d,\"acp\":%u}",
                            fromPanel ? L"true" : L"false", dark ? L"true" : L"false", c.fontSize, GetACP()));
 }

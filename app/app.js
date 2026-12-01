@@ -37,7 +37,7 @@ const MODE_BY_EXT = {
 };
 const MODE_BY_FENCE = { 'c++': 'c_cpp', 'c#': 'csharp', shell: 'sh', zsh: 'sh', console: 'sh', pwsh: 'powershell', docker: 'dockerfile', text: 'text', plaintext: 'text' };
 
-const settings = { theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252, background: '', backgroundAuto: false, dark: true };
+const settings = { theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252, background: '', backgroundAuto: false, dark: true, statusBackground: '', statusForeground: '' };
 const state = {
     id: 0,           // id of the latest load request (0: nothing to show)
     loadedId: 0,     // id of the request that is on screen
@@ -159,6 +159,21 @@ editor.renderer.on('themeLoaded', syncTheme);
 // One device pixel in CSS px (for hairlines), and the height of the status bar: the footer of
 // Total Commander's panels is 29 px high at 150 %, and in Quick View the lowest 3 px of that
 // are covered by the panel's frame. Kept in whole device pixels so the top lines meet exactly.
+// The status bar has the colours of the footer of Total Commander's file panels. In dark mode
+// those are TC's "dark background / foreground" (which can be configured there; the defaults are
+// in app.css), with a separator line of a grey halfway between the two, as TC draws it.
+function syncStatusColors() {
+    const root = document.documentElement;
+    const valid = color => /^#[0-9a-f]{6}$/i.test(color) ? color : '';
+    const brightness = color => [1, 3, 5].reduce((sum, i) => sum + parseInt(color.substr(i, 2), 16), 0) / 3;
+    root.classList.toggle('tc-dark', !!settings.dark);
+    const bg = settings.dark && (valid(settings.statusBackground) || '#202020');
+    const fg = settings.dark && (valid(settings.statusForeground) || '#dcdcdc');
+    const grey = bg && Math.round((brightness(bg) + brightness(fg)) / 2);
+    for (const [name, value] of [['--status-bg', bg], ['--status-fg', fg], ['--status-line', bg && `rgb(${grey},${grey},${grey})`]])
+        value ? root.style.setProperty(name, value) : root.style.removeProperty(name);
+}
+
 let hostHeight = 0;      // true height of the plugin window in device pixels, as told by the plugin
 function syncPixel() {
     const dpr = window.devicePixelRatio || 1, root = document.documentElement;
@@ -624,7 +639,7 @@ window.addEventListener('wheel', e => {
 const handlers = {
     init(msg) {
         Object.assign(settings, msg);
-        document.documentElement.classList.toggle('tc-dark', !!settings.dark);
+        syncStatusColors();
         editor.setTheme('ace/theme/' + settings.theme);
         syncTheme();   // for a theme that is already loaded; a new one calls it when it arrives
         applyFont();

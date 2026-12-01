@@ -14,6 +14,8 @@ export TCVIEWER_LOG="$R\\build\\tcviewer.log" TCVIEWER_DATA="$R\\build\\profile"
 mkdir -p build
 cat > build/harness-wincmd.ini <<'EOF'
 [ColorsDark]
+DarkBackground=1975076
+DarkForeground=8421504
 BackColor=2304296
 EOF
 export COMMANDER_INI="$R\\build\\harness-wincmd.ini"
