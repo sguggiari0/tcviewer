@@ -37,7 +37,7 @@ const MODE_BY_EXT = {
 };
 const MODE_BY_FENCE = { 'c++': 'c_cpp', 'c#': 'csharp', shell: 'sh', zsh: 'sh', console: 'sh', pwsh: 'powershell', docker: 'dockerfile', text: 'text', plaintext: 'text' };
 
-const settings = { theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252 };
+const settings = { theme: 'monokai', fontFamily: 'Consolas', fontSize: 10, acp: 1252, background: '', backgroundAuto: false, dark: true };
 const state = {
     id: 0,           // id of the latest load request (0: nothing to show)
     loadedId: 0,     // id of the request that is on screen
@@ -130,18 +130,44 @@ async function showEditor(text, mode) {
     editor.resize(true);
 }
 
-// The colours around the editor follow the editor's theme.
+// The colours around the editor follow the editor's theme. The background is the theme's own,
+// unless another one is configured: Total Commander's panel colour (used when it suits the theme,
+// i.e. a dark one for a dark theme) or a fixed colour.
 function syncTheme() {
+    const theme = editor.renderer.theme;
+    if (!theme || !theme.cssClass) return;   // still loading
+    editor.container.style.backgroundColor = '';
     const style = getComputedStyle(editor.container);
-    const rgb = (style.backgroundColor.match(/\d+/g) || [39, 40, 34]).slice(0, 3).map(Number);
+    let rgb = (style.backgroundColor.match(/\d+/g) || [39, 40, 34]).slice(0, 3).map(Number);
+    if (/^#[0-9a-f]{6}$/i.test(settings.background)) {
+        const own = [1, 3, 5].map(i => parseInt(settings.background.substr(i, 2), 16));
+        const dark = own[0] * 0.299 + own[1] * 0.587 + own[2] * 0.114 < 128;
+        if (!settings.backgroundAuto || dark === !!theme.isDark) {
+            rgb = own;
+            editor.container.style.backgroundColor = settings.background;
+        }
+    }
     const root = document.documentElement;
-    root.style.setProperty('--bg', style.backgroundColor);
+    root.style.setProperty('--bg', `rgb(${rgb})`);
     root.style.setProperty('--fg', style.color);
-    root.classList.toggle('dark', !!editor.renderer.theme.isDark);
-    $('markdown-css').href = `vendor/github-markdown-css/github-markdown-${editor.renderer.theme.isDark ? 'dark' : 'light'}.css`;
+    root.classList.toggle('dark', !!theme.isDark);
+    $('markdown-css').href = `vendor/github-markdown-css/github-markdown-${theme.isDark ? 'dark' : 'light'}.css`;
     post('bg:' + rgb.map(n => n.toString(16).padStart(2, '0')).join(''));
 }
 editor.renderer.on('themeLoaded', syncTheme);
+
+// One device pixel in CSS px (for hairlines), and the height of the status bar: the footer of
+// Total Commander's panels is 29 px high at 150 %, and in Quick View the lowest 3 px of that
+// are covered by the panel's frame. Kept in whole device pixels so the top lines meet exactly.
+let hostHeight = 0;      // true height of the plugin window in device pixels, as told by the plugin
+function syncPixel() {
+    const dpr = window.devicePixelRatio || 1, root = document.documentElement;
+    root.style.setProperty('--px', 1 / dpr + 'px');
+    root.style.setProperty('--status-height', (Math.round(29 / 1.5 * dpr) - 3 + 0.05) / dpr + 'px');
+    document.body.style.height = hostHeight ? hostHeight / dpr + 'px' : '';   // not the rounded-up 100 %
+}
+window.addEventListener('resize', syncPixel);
+syncPixel();
 
 // Font size in px: the configured size, unless changed with Ctrl+wheel (which is remembered).
 const fontPx = () => Number(store.get('fontPx')) || Math.round(settings.fontSize * 96 / 72 * 100) / 100;
@@ -452,7 +478,7 @@ function clear() {
 // --- status bar --------------------------------------------------------------
 
 const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
-const LANGUAGE_NAMES = { text: 'Plain Text', powershell: 'PowerShell', batchfile: 'Batch File', c_cpp: 'C++', golang: 'Go', sh: 'Shell Script' };
+const LANGUAGE_NAMES = { text: 'Plain Text', powershell: 'PowerShell', batchfile: 'Batch File', c_cpp: 'C++', golang: 'Go', sh: 'Shell Script', typescript: 'TypeScript', toml: 'TOML' };
 const formatSize = n => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 
 function updateStatus() {
@@ -598,7 +624,9 @@ window.addEventListener('wheel', e => {
 const handlers = {
     init(msg) {
         Object.assign(settings, msg);
+        document.documentElement.classList.toggle('tc-dark', !!settings.dark);
         editor.setTheme('ace/theme/' + settings.theme);
+        syncTheme();   // for a theme that is already loaded; a new one calls it when it arrives
         applyFont();
     },
     load,
@@ -610,6 +638,7 @@ const handlers = {
     search,
     copy() { const text = selectedText(); if (text) post('copy:' + text); },
     selectAll,
+    size(msg) { hostHeight = msg.height; syncPixel(); },
     percent(msg) { setPercent(msg.value); },
 };
 

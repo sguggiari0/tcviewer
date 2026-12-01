@@ -1,0 +1,234 @@
+// Drives a Total Commander instance of its own for tests: starts TC with the given
+// command line (without activating it), then runs actions against that instance only.
+// It never looks at or touches any other process or window.
+//
+//   tcdrive "<TOTALCMD64.EXE>" "<arguments for TC>" <action>...
+//
+//   wait:<ms>
+//   cmd:<n>          a cm_ command (see TOTALCMD.INC), e.g. 304 = cm_SrcQuickView
+//   size:<w>,<h>     resize the main window
+//   shot:<file.png>  screenshot of the main window
+//   crop:<file.png>,<x>,<y>,<w>,<h>[,<zoom>]   screenshot of a part of it, optionally magnified
+//   tree             print the window tree (class, text, position relative to the main window)
+//   pixel:<x>,<y>    print the colour at a point of the main window
+//   brightest:<x>,<y>,<w>,<h>  /  darkest:...   the lightest / darkest colour in a region
+//   find:<text>      print the window whose text contains <text>
+//   settext:<text>|<new text>   WM_SETTEXT to that window
+// TC is closed when the actions are done.
+#include <windows.h>
+#include <gdiplus.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+
+static DWORD g_pid;
+static HWND g_main;
+
+static void Print(const std::wstring& s) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), out.data(), n, nullptr, nullptr);
+    fwrite(out.data(), 1, out.size(), stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+static std::wstring Describe(HWND hwnd) {
+    wchar_t cls[128] = L"", text[256] = L"";
+    RECT rc = {}, origin = {};
+    GetClassNameW(hwnd, cls, 128);
+    GetWindowTextW(hwnd, text, 256);
+    GetWindowRect(hwnd, &rc);
+    if (g_main) GetWindowRect(g_main, &origin);
+    wchar_t buf[600];
+    swprintf(buf, 600, L"%ls \"%ls\" @%ld,%ld %ldx%ld%ls", cls, text, rc.left - origin.left, rc.top - origin.top,
+             rc.right - rc.left, rc.bottom - rc.top, IsWindowVisible(hwnd) ? L"" : L" (hidden)");
+    return buf;
+}
+
+static void Tree(HWND parent, int depth) {
+    for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        Print(std::wstring(depth * 2, L' ') + Describe(child));
+        Tree(child, depth + 1);
+    }
+}
+
+static BOOL CALLBACK FindMain(HWND hwnd, LPARAM all) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != g_pid || !IsWindowVisible(hwnd)) return TRUE;
+    wchar_t cls[128] = L"";
+    GetClassNameW(hwnd, cls, 128);
+    if (all) Print(L"  top-level: " + Describe(hwnd));
+    if (!wcscmp(cls, L"TTOTAL_CMD")) g_main = hwnd;
+    return TRUE;
+}
+
+// First window of the instance (depth first) whose text contains `part`.
+static HWND FindByText(HWND parent, const std::wstring& part) {
+    for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        wchar_t text[512] = L"";
+        GetWindowTextW(child, text, 512);
+        if (wcsstr(text, part.c_str())) return child;
+        if (HWND found = FindByText(child, part)) return found;
+    }
+    return nullptr;
+}
+
+static HBITMAP Capture(int* w, int* h) {
+    RECT rc;
+    GetWindowRect(g_main, &rc);
+    *w = rc.right - rc.left;
+    *h = rc.bottom - rc.top;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, *w, *h);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    PrintWindow(g_main, mem, 2 /* PW_RENDERFULLCONTENT */);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return bmp;
+}
+
+static void Save(const std::wstring& file, int x, int y, int w, int h, int zoom = 1) {
+    int fullW, fullH;
+    HBITMAP bmp = Capture(&fullW, &fullH);
+    const CLSID png = {0x557CF406, 0x1A04, 0x11D3, {0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E}};
+    {
+        Gdiplus::Bitmap image(bmp, nullptr);
+        if (w <= 0) w = fullW - x;
+        if (h <= 0) h = fullH - y;
+        Gdiplus::Bitmap* part = image.Clone(x, y, std::min(w, fullW - x), std::min(h, fullH - y), PixelFormat32bppARGB);
+        if (part && zoom > 1) {   // magnify without smoothing, to compare individual pixels
+            Gdiplus::Bitmap* big = new Gdiplus::Bitmap(part->GetWidth() * zoom, part->GetHeight() * zoom, PixelFormat32bppARGB);
+            Gdiplus::Graphics g(big);
+            g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            g.DrawImage(part, 0, 0, big->GetWidth(), big->GetHeight());
+            delete part;
+            part = big;
+        }
+        Print((part && part->Save(file.c_str(), &png, nullptr) == Gdiplus::Ok ? L"shot " : L"shot FAILED ") + file);
+        delete part;
+    }
+    DeleteObject(bmp);
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 3) return 2;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    Gdiplus::GdiplusStartupInput gdiplusInput;
+    ULONG_PTR gdiplus;
+    Gdiplus::GdiplusStartup(&gdiplus, &gdiplusInput, nullptr);
+
+    std::wstring commandLine = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2];
+    STARTUPINFOW si = {sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNOACTIVATE;   // do not take the keyboard away from whoever is typing
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        printf("cannot start Total Commander (error %lu)\n", GetLastError());
+        return 1;
+    }
+    g_pid = pi.dwProcessId;
+    for (int i = 0; i < 150 && !g_main; i++) {
+        Sleep(100);
+        EnumWindows(FindMain, 0);
+    }
+    int result = 0;
+    if (!g_main) {
+        Print(L"no Total Commander main window; windows of the instance:");
+        EnumWindows(FindMain, 1);
+        result = 1;
+    }
+
+    for (int i = 3; i < argc && g_main; i++) {
+        std::wstring action = argv[i];
+        size_t colon = action.find(L':');
+        std::wstring name = action.substr(0, colon), arg = colon == std::wstring::npos ? L"" : action.substr(colon + 1);
+        Print(L"> " + action);
+        if (name == L"wait") {
+            Sleep(_wtoi(arg.c_str()));
+        } else if (name == L"cmd") {
+            PostMessageW(g_main, WM_USER + 51, _wtoi(arg.c_str()), 0);
+        } else if (name == L"size") {
+            SetWindowPos(g_main, nullptr, 0, 0, _wtoi(arg.c_str()), _wtoi(arg.c_str() + arg.find(L',') + 1),
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        } else if (name == L"shot") {
+            Save(arg, 0, 0, 0, 0);
+        } else if (name == L"crop") {
+            int v[5] = {0, 0, 0, 0, 1}, n = 0;
+            size_t pos = arg.find(L',');
+            std::wstring file = arg.substr(0, pos);
+            while (pos != std::wstring::npos && n < 5) {
+                v[n++] = _wtoi(arg.c_str() + pos + 1);
+                pos = arg.find(L',', pos + 1);
+            }
+            Save(file, v[0], v[1], v[2], v[3], v[4]);
+        } else if (name == L"settext") {   // settext:<part of the current text>|<new text>
+            size_t bar = arg.find(L'|');
+            HWND target = FindByText(g_main, arg.substr(0, bar));
+            if (target) SendMessageW(target, WM_SETTEXT, 0, (LPARAM)arg.substr(bar + 1).c_str());
+            Print(target ? L"  set: " + Describe(target) : L"  no window with that text");
+        } else if (name == L"redraw") {
+            HWND target = FindByText(g_main, arg);
+            if (target) RedrawWindow(target, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_FRAME);
+            Print(target ? L"  redrawn: " + Describe(target) : L"  no window with that text");
+        } else if (name == L"find") {
+            HWND target = FindByText(g_main, arg);
+            Print(target ? L"  " + Describe(target) : L"  no window with that text");
+        } else if (name == L"brightest" || name == L"darkest") {   // brightest:<x>,<y>,<w>,<h>
+            int v[4] = {}, n = 0, w, h;
+            for (size_t pos = 0; n < 4; pos = arg.find(L',', pos) + 1) {
+                v[n++] = _wtoi(arg.c_str() + pos);
+                if (arg.find(L',', pos) == std::wstring::npos) break;
+            }
+            HBITMAP bmp = Capture(&w, &h);
+            HDC mem = CreateCompatibleDC(nullptr);
+            HGDIOBJ old = SelectObject(mem, bmp);
+            COLORREF best = 0;
+            int bestSum = name == L"brightest" ? -1 : 999;
+            for (int y = v[1]; y < v[1] + v[3]; y++)
+                for (int x = v[0]; x < v[0] + v[2]; x++) {
+                    COLORREF c = GetPixel(mem, x, y);
+                    int sum = GetRValue(c) + GetGValue(c) + GetBValue(c);
+                    if (name == L"brightest" ? sum > bestSum : sum < bestSum) bestSum = sum, best = c;
+                }
+            SelectObject(mem, old);
+            DeleteDC(mem);
+            DeleteObject(bmp);
+            wchar_t buf[64];
+            swprintf(buf, 64, L"  #%02x%02x%02x", GetRValue(best), GetGValue(best), GetBValue(best));
+            Print(buf);
+        } else if (name == L"tree") {
+            Print(Describe(g_main));
+            Tree(g_main, 1);
+        } else if (name == L"pixel") {
+            int w, h, x = _wtoi(arg.c_str()), y = _wtoi(arg.c_str() + arg.find(L',') + 1);
+            HBITMAP bmp = Capture(&w, &h);
+            HDC mem = CreateCompatibleDC(nullptr);
+            HGDIOBJ old = SelectObject(mem, bmp);
+            COLORREF c = GetPixel(mem, x, y);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+            DeleteObject(bmp);
+            wchar_t buf[64];
+            swprintf(buf, 64, L"  #%02x%02x%02x", GetRValue(c), GetGValue(c), GetBValue(c));
+            Print(buf);
+        } else {
+            Print(L"  unknown action");
+        }
+    }
+
+    // Close the instance (cm_Exit); it is our own child, so end it if it does not go by itself.
+    if (g_main) PostMessageW(g_main, WM_USER + 51, 24340, 0);
+    if (WaitForSingleObject(pi.hProcess, g_main ? 8000 : 0) != WAIT_OBJECT_0) {
+        Print(L"instance did not exit by itself; ending it");
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return result;
+}

@@ -25,17 +25,20 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--fg) 40%, transparent); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 
-/* --- status bar ---------------------------------------------------------- */
-#status { flex: none; display: flex; align-items: center; gap: 14px; height: 24px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--border); color: var(--dim); white-space: nowrap; user-select: none; }
-#status .grow { flex: 1; }
+/* --- status bar: looks like the footer of Total Commander's file panels ----
+   Measured in TC 11.58 at 150 %: a 29 px strip (19.33 CSS px) with a 1 px line on top and
+   Segoe UI 9 pt text. In Quick View the lowest 3 px of that strip belong to the panel's frame,
+   so the bar is 3 device px shorter, which makes its top line meet the one of the other panel.
+   Colours: TC's dark and light mode (not the editor's theme). --px is one device pixel. */
+:root { --status-bg: #f0f0f0; --status-fg: #000; --status-line: #e5e5e5; --px: 1px; }
+:root.tc-dark { --status-bg: #202020; --status-fg: #dcdcdc; --status-line: #7e7e7e; }
+#status { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 14px; height: var(--status-height, 17.34px); padding: calc(3 * var(--px)) 8px 0 calc(2 * var(--px)); background: var(--status-bg); border-top: var(--px) solid var(--status-line); color: var(--status-fg); font: 9pt "Segoe UI", system-ui, sans-serif; white-space: nowrap; overflow: hidden; user-select: none; }
 #status span:empty { display: none; }
-#st-flash { color: var(--fg); }
-#status button { font: inherit; color: inherit; background: none; border: 1px solid var(--border); border-radius: 3px; padding: 0 8px; height: 18px; line-height: 16px; cursor: pointer; }
-#status button:hover { background: var(--hover); color: var(--fg); }
-#status button.on { background: var(--hover); color: var(--fg); border-color: var(--dim); }
+#status button { all: unset; cursor: pointer; opacity: .5; }
+#status button:hover { opacity: 1; text-decoration: underline; }
+#status button.on { opacity: 1; }
 #status .seg { display: flex; }
-#status .seg button:first-child { border-radius: 3px 0 0 3px; }
-#status .seg button:last-child { border-radius: 0 3px 3px 0; margin-left: -1px; }
+#status .seg button + button { margin-left: 7px; padding-left: 7px; border-left: var(--px) solid var(--status-line); }
 
 /* --- editor (Ace), Sublime Text look ------------------------------------- */
 .ace_editor .ace_gutter { background: var(--bg); }

@@ -23,7 +23,9 @@ cp -r app "$OUT/app"
 (cd "$OUT" && "$(cygpath -S)/tar.exe" -a -cf ../TCViewer.zip *)   # Windows bsdtar: GNU tar cannot write zip
 
 if [ "${1:-}" = test ]; then
-    g++ -std=c++20 -O2 -Wall -Wextra -Wno-unknown-pragmas -Wno-missing-field-initializers -DUNICODE -D_UNICODE -municode -static -s \
-        -o build/harness.exe test/harness.cpp -lgdiplus -lgdi32
+    for tool in harness tcdrive; do
+        g++ -std=c++20 -O2 -Wall -Wextra -Wno-unknown-pragmas -Wno-missing-field-initializers -DUNICODE -D_UNICODE -municode -static -s \
+            -o build/$tool.exe test/$tool.cpp -lgdiplus -lgdi32
+    done
 fi
 echo "built $OUT ($(du -sh "$OUT" | cut -f1)), dist/TCViewer.zip"

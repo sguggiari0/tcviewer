@@ -24,8 +24,10 @@ and shows size, encoding, line endings and language.
 Total Commander only sends the plugin the extensions in its *detect string*, shown in that same
 dialog: about 125 by default (the common languages and text formats, see `kExtensions` in
 `src/tcviewer.cpp`). Edit it there to add or remove file types; an extension without a grammar
-is shown as plain text. Files that are binary or larger than `MaxFileSizeMB` are left to Total
-Commander's built-in viewer. Requires the WebView2 runtime (part of Windows 11).
+is shown as plain text. Keep the `MULTIMEDIA` at its start: without it Total Commander hands
+`.ts` and `.mts` files to its media player without asking the plugin. Files that are binary or
+larger than `MaxFileSizeMB` are left to Total Commander's built-in viewer. Requires the
+WebView2 runtime (part of Windows 11).
 
 To update an installed copy: restart Total Commander first (it cannot replace the plugin once
 it has been used in that session), then open the new zip. Total Commander keeps the detect
@@ -51,8 +53,22 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 ## Settings
 
 `tcviewer.ini` next to the plugin: colour scheme (any [Ace theme](https://ace.c9.io/build/kitchen-sink.html)),
-font, size limit, and whether one WebView2 is kept alive between files (instant previews, at
-the cost of an idle browser process staying in memory).
+background, font, size limit, and whether one WebView2 is kept alive between files (instant
+previews, at the cost of an idle browser process staying in memory).
+
+## Fitting into Total Commander
+
+- **Background.** With `Background=auto` the view uses the background colour of Total
+  Commander's file panels (`BackColor` in `[Colors]` / `[ColorsDark]` of wincmd.ini), as long
+  as it suits the theme: a dark colour for a dark theme. Otherwise, or if no colour is
+  configured there, the theme's own background is used.
+- **Status bar.** It is drawn like the footer of the file panels (colours for Total
+  Commander's dark and light mode, Segoe UI 9 pt, the same height and separator line), so that
+  in Quick View the two footers line up.
+- **"- tcviewer" in the Quick View header.** That is Total Commander's doing: it shows
+  `<file name> - <plugin file name>` for every lister plugin and has no setting to turn it off
+  (an empty plugin name gives `name - `). Only the label can be changed, by renaming
+  `tcviewer.wlx64`.
 
 ## How it works
 
@@ -89,8 +105,19 @@ actions given on the command line (load, next, close, script in the page, screen
 
     test/run.sh "load:@S\guide.md" "until:tcv.state.loadedId==1" "shot:@B\guide.png" close
 
-`test/tc-smoke.sh` checks the real thing: it opens a sample in Total Commander's own Lister
-(with a throwaway configuration) and passes if the file is shown and a forwarded Esc closes it.
+`test/corpus.sh` runs every file in `test/samples` and `test/preview_samples` through the
+harness: text and code must be shown, everything else (images, audio, video, archives, Office
+files, PDF) must be declined so that Total Commander shows it itself.
+
+Two tests use the real Total Commander, each in an instance of its own with a throwaway
+configuration (your own is not touched) that is closed again at the end:
+
+- `test/tc-smoke.sh` opens a sample in the standalone Lister and passes if the file is shown
+  and a forwarded Esc closes it.
+- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over the text and
+  code files of `test/preview_samples` and checks that the plugin showed exactly those in its
+  detect string. Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
+  crops, pixel colours, the window tree), which is how the colours and the footer were matched.
 
 ## Roadmap
 

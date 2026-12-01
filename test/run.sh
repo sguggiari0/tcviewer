@@ -9,6 +9,14 @@ cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 R="$(pwd -W | tr / '\\')"
 export TCVIEWER_LOG="$R\\build\\tcviewer.log" TCVIEWER_DATA="$R\\build\\profile"
+# What Total Commander would provide: its ini file, here with the panel colour the plugin is
+# developed against (the plugin takes its background from it).
+mkdir -p build
+cat > build/harness-wincmd.ini <<'EOF'
+[ColorsDark]
+BackColor=2304296
+EOF
+export COMMANDER_INI="$R\\build\\harness-wincmd.ini"
 rm -f build/tcviewer.log
 args=()
 for a in "$@"; do

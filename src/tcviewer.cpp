@@ -154,6 +154,7 @@ struct Config {
     ULONGLONG maxBytes = 32ull << 20;
     bool keepWarm = true;      // keep one WebView2 alive between files for instant previews
     bool devTools = false;
+    std::wstring background = L"auto";   // auto = Total Commander's panel colour, #rrggbb, or theme
     std::wstring logFile;
 };
 
@@ -204,6 +205,7 @@ struct View {
     bool ready = false;        // the page's script is running and listening
     bool crashed = false;      // the renderer died while showing `file`
     bool retried = false;
+    bool sentDark = false;     // Total Commander's dark mode as last told to the page
     std::wstring file;
     int flags = 0;
     int loadId = 0;
@@ -218,6 +220,13 @@ void PostJson(View& v, const std::wstring& json) {
     if (v.web && v.ready) v.web->PostWebMessageAsJson(json.c_str());
 }
 
+// The page lays out in CSS pixels, which the browser rounds up to whole ones; with display
+// scaling that can be a device pixel more than there is. Tell it the true height.
+void SendSize(View& v) {
+    RECT rc;
+    if (v.host && GetClientRect(v.host, &rc)) PostJson(v, Format(L"{\"type\":\"size\",\"height\":%ld}", rc.bottom));
+}
+
 void SendLoad(View& v) {
     if (v.file.empty()) return;
     if (v.crashed) {
@@ -228,10 +237,27 @@ void SendLoad(View& v) {
                        (v.flags & lcp_wraptext) ? L"true" : L"false") + Json(v.file) + L"}");
 }
 
+// Total Commander's own panel background ([Colors] / [ColorsDark] BackColor in wincmd.ini) as
+// #rrggbb; "" if it is not configured there.
+std::wstring PanelBackground(bool dark) {
+    wchar_t ini[MAX_PATH], value[32], *end;
+    if (!GetEnvironmentVariableW(L"COMMANDER_INI", ini, ARRAYSIZE(ini))) return L"";
+    GetPrivateProfileStringW(dark ? L"ColorsDark" : L"Colors", L"BackColor", L"", value, ARRAYSIZE(value), ini);
+    long color = wcstol(value, &end, 10);
+    if (end == value || color < 0) return L"";
+    return Format(L"#%02x%02x%02x", GetRValue(color), GetGValue(color), GetBValue(color));
+}
+
+// Tells the page how to look: the settings, and what Total Commander looks like around it.
 void SendInit(View& v) {
     const Config& c = G().cfg;
+    bool dark = (v.flags & lcp_darkmode) != 0;
+    bool fromPanel = !_wcsicmp(c.background.c_str(), L"auto");
+    v.sentDark = dark;
     PostJson(v, L"{\"type\":\"init\",\"theme\":" + Json(c.theme) + L",\"fontFamily\":" + Json(c.fontFamily) +
-                    Format(L",\"fontSize\":%d,\"acp\":%u}", c.fontSize, GetACP()));
+                    L",\"background\":" + Json(fromPanel ? PanelBackground(dark) : c.background) +
+                    Format(L",\"backgroundAuto\":%ls,\"dark\":%ls,\"fontSize\":%d,\"acp\":%u}",
+                           fromPanel ? L"true" : L"false", dark ? L"true" : L"false", c.fontSize, GetACP()));
 }
 
 void Fail(const ViewPtr& v, const wchar_t* what, HRESULT hr) {
@@ -316,6 +342,7 @@ void Attach(const ViewPtr& v, HWND host) {
     v->ctrl->put_ParentWindow(host);
     v->ctrl->put_Bounds(rc);
     v->ctrl->put_IsVisible(TRUE);
+    SendSize(*v);
     if (GetFocus() == host) v->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }
 
@@ -356,6 +383,7 @@ void OnMessage(const ViewPtr& v, const std::wstring& msg) {
         Log(L"page ready");
         v->ready = true;
         SendInit(*v);
+        SendSize(*v);
         SendLoad(*v);
     } else if (cmd == L"key") {
         // A key the page has no use for: hand it to Total Commander, which subclasses
@@ -540,6 +568,7 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc;
             GetClientRect(hwnd, &rc);
             v->ctrl->put_Bounds(rc);
+            SendSize(*v);
         }
         return 0;
     case WM_SETFOCUS:
@@ -595,6 +624,7 @@ void ReadConfig() {
     c.maxBytes = (ULONGLONG)std::max(1, num(L"MaxFileSizeMB", 32)) << 20;
     c.keepWarm = num(L"KeepWarm", 1) != 0;
     c.devTools = num(L"DevTools", 0) != 0;
+    c.background = str(L"Background", c.background);
     c.logFile = str(L"LogFile", L"");
     wchar_t env[MAX_PATH];
     if (GetEnvironmentVariableW(L"TCVIEWER_LOG", env, ARRAYSIZE(env))) c.logFile = env;
@@ -660,7 +690,8 @@ bool Acceptable(const wchar_t* path) {
     CloseHandle(h);
     if (!ok) return false;
     bool utf16 = n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
-    return utf16 || !memchr(head, 0, n);
+    bool pdf = n >= 5 && !memcmp(head, "%PDF-", 5);   // may contain no NUL at all, but is not for reading
+    return utf16 || (!pdf && !memchr(head, 0, n));
 }
 
 // The page builds URLs from the path, so hand it a plain one (no \\?\ prefix).
@@ -676,7 +707,8 @@ void ShowFile(View& v, const wchar_t* file, int flags) {
     v.flags = flags;
     v.loadId = ++G().loadSeq;
     v.crashed = false;
-    Log(L"show #%d %ls", v.loadId, v.file.c_str());
+    Log(L"show #%d %ls (flags %d)", v.loadId, v.file.c_str(), flags);
+    if (v.ready && ((flags & lcp_darkmode) != 0) != v.sentDark) SendInit(v);   // dark mode was switched
     SendLoad(v);
 }
 
@@ -728,12 +760,15 @@ EXPORT void __stdcall ListCloseWindow(HWND listWin) {
 }
 
 EXPORT void __stdcall ListGetDetectString(char* detectString, int maxlen) {
-    std::string s = "FORCE";
+    // MULTIMEDIA: ask this plugin before Total Commander's own media handling, which otherwise
+    // claims .ts and .mts (TypeScript here, but also video formats; those are binary and declined).
+    std::string s = "MULTIMEDIA & (FORCE";
     for (const char* ext : kExtensions) {
         std::string term = std::string(" | EXT=\"") + ext + "\"";
-        if ((int)(s.size() + term.size()) >= maxlen) break;   // never hand TC half a term
+        if ((int)(s.size() + term.size() + 1) >= maxlen) break;   // never hand TC half a term
         s += term;
     }
+    s += ")";
     lstrcpynA(detectString, s.c_str(), maxlen);
 }
 
@@ -767,6 +802,7 @@ EXPORT int __stdcall ListSendCommand(HWND listWin, int command, int parameter) {
         break;
     case lc_newparams:
         v->flags = parameter;
+        if (v->ready && ((parameter & lcp_darkmode) != 0) != v->sentDark) SendInit(*v);
         PostJson(*v, Format(L"{\"type\":\"params\",\"wrap\":%ls}", (parameter & lcp_wraptext) ? L"true" : L"false"));
         break;
     default:

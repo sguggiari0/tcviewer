@@ -6,6 +6,8 @@
 //   load:<file>          ListLoadW (new plugin window)
 //   next:<file>          ListLoadNextW (same plugin window)
 //   close                ListCloseWindow
+//   view:<file>          close, ListLoadW, wait until shown; prints DECLINED or SHOWN <pane | language | encoding | info>
+//   flags:<n>            ShowFlags for the following loads (default: dark mode)
 //   wait:<ms>
 //   until:<js>           poll the page until the expression is true (15 s timeout)
 //   eval:<js>            run script in the page, print the result
@@ -40,6 +42,10 @@ static std::vector<std::wstring> g_actions;
 static size_t g_next;
 static ULONGLONG g_untilStart;
 static std::wstring g_untilExpr;
+static bool g_summarize;   // "view": once the file is shown, report what the page shows
+static int g_flags = 128 | 256;   // lcp_darkmode | lcp_darkmodenative, as a dark Total Commander passes
+static const wchar_t kSummary[] = L"[tcv.state.pane, document.getElementById('st-lang').textContent, tcv.state.encoding, "
+                                  L"document.getElementById('st-info').textContent].join(' | ')";
 static const UINT WM_STEP = WM_APP + 1;
 static const UINT_PTR kWaitTimer = 1, kPollTimer = 2;
 
@@ -88,12 +94,23 @@ static void __stdcall EvalDone(const wchar_t* json) {
     Step();
 }
 
+static void __stdcall SummaryDone(const wchar_t* json) {
+    Print(std::wstring(L"  SHOWN ") + (json ? json : L"?"));
+    Step();
+}
+
 static void __stdcall PollDone(const wchar_t* json) {
     ULONGLONG ms = GetTickCount64() - g_untilStart;
     if (json && !wcscmp(json, L"true")) {
+        if (g_summarize) {
+            g_summarize = false;
+            if (Fn<TcvDebugEvalFn>("TcvDebugEval")(g_list, kSummary, SummaryDone) != 0) SummaryDone(nullptr);
+            return;
+        }
         Print(L"  ok after " + std::to_wstring(ms) + L" ms");
         Step();
     } else if (ms > 15000) {
+        g_summarize = false;
         Print(L"  TIMEOUT");
         Step();
     } else {
@@ -106,22 +123,41 @@ static void Poll() {
     if (!g_list || eval(g_list, g_untilExpr.c_str(), PollDone) != 0) PollDone(nullptr);
 }
 
+// A plugin window was created: subclass it and make it fill the frame, as Lister does.
+static void Opened() {
+    g_listProc = (WNDPROC)SetWindowLongPtrW(g_list, GWLP_WNDPROC, (LONG_PTR)ListProc);
+    RECT rc;
+    GetClientRect(g_frame, &rc);
+    MoveWindow(g_list, 0, 0, rc.right, rc.bottom, TRUE);
+}
+
 static void Run(const std::wstring& action) {
     size_t colon = action.find(L':');
     std::wstring name = action.substr(0, colon), arg = colon == std::wstring::npos ? L"" : action.substr(colon + 1);
     Print(L"> " + action);
-    if (name == L"load") {
-        ULONGLONG t = GetTickCount64();
-        g_list = Fn<ListLoadWFn>("ListLoadW")(g_frame, arg.data(), 0);
-        Print(g_list ? L"  window created in " + std::to_wstring(GetTickCount64() - t) + L" ms" : L"  declined (NULL)");
+    if (name == L"view") {
+        if (g_list) Fn<ListCloseWindowFn>("ListCloseWindow")(g_list);
+        g_list = Fn<ListLoadWFn>("ListLoadW")(g_frame, arg.data(), g_flags);
         if (g_list) {
-            g_listProc = (WNDPROC)SetWindowLongPtrW(g_list, GWLP_WNDPROC, (LONG_PTR)ListProc);
-            RECT rc;
-            GetClientRect(g_frame, &rc);
-            MoveWindow(g_list, 0, 0, rc.right, rc.bottom, TRUE);
+            Opened();
+            std::wstring path;
+            for (wchar_t c : arg) path += (c == L'\\' || c == L'\'') ? std::wstring(L"\\") + c : std::wstring(1, c);   // as a JS string
+            g_untilExpr = L"!!(window.tcv && tcv.state.path==='" + path + L"' && tcv.state.loadedId===tcv.state.id)";
+            g_untilStart = GetTickCount64();
+            g_summarize = true;
+            Poll();
+            return;
         }
+        Print(L"  DECLINED");
+    } else if (name == L"flags") {
+        g_flags = _wtoi(arg.c_str());
+    } else if (name == L"load") {
+        ULONGLONG t = GetTickCount64();
+        g_list = Fn<ListLoadWFn>("ListLoadW")(g_frame, arg.data(), g_flags);
+        Print(g_list ? L"  window created in " + std::to_wstring(GetTickCount64() - t) + L" ms" : L"  declined (NULL)");
+        if (g_list) Opened();
     } else if (name == L"next") {
-        int r = g_list ? Fn<ListLoadNextWFn>("ListLoadNextW")(g_frame, g_list, arg.data(), 0) : -1;
+        int r = g_list ? Fn<ListLoadNextWFn>("ListLoadNextW")(g_frame, g_list, arg.data(), g_flags) : -1;
         Print(L"  result " + std::to_wstring(r));
     } else if (name == L"close") {
         if (g_list) Fn<ListCloseWindowFn>("ListCloseWindow")(g_list);
