@@ -1,7 +1,7 @@
 # Sourced by the tests: what the plugin must do with a file or folder.
 IMAGES='png|apng|jpg|jpeg|jfif|gif|bmp|ico|webp|avif|svg|tif|tiff|heic|heif|jxr|wdp|psd|psb'
 MEDIA='mp3|wav|flac|ogg|oga|opus|m4a|aac|weba|mp4|m4v|webm|mov|mkv|ogv|avi|wmv|mpg|mpeg'
-MODELS='obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds'
+MODELS='obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd|usda|usdc|usdz|x3d|x|wrl|step|stp'
 PROGRAMS='exe|dll|sys|ocx|cpl|scr|wlx|wlx64'
 ARCHIVES='zip|cbz|jar|7z|rar|tar|gz|tgz|bz2|xz|cab|iso'
 

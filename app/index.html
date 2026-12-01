@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- Viewed files are untrusted: only the app's own scripts may run, whatever a file contains. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' blob: data:; media-src 'self' https://*.drive.tcv.example; frame-src 'self' https://*.drive.tcv.example">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/ 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' blob: data:; media-src 'self' https://*.drive.tcv.example; frame-src 'self' https://*.drive.tcv.example">
 <title>TCViewer</title>
 <link rel="stylesheet" href="vendor/tabulator/tabulator_simple.min.css">
 <link rel="stylesheet" id="markdown-css" href="vendor/github-markdown-css/github-markdown-dark.css">
@@ -65,6 +65,7 @@
   <button id="st-checker" title="Checkerboard behind transparent areas" hidden>Checker</button>
   <button id="st-fit" title="Shrink a larger picture to fit the window" hidden>Fit</button>
   <button id="st-autoplay" title="Start playing as soon as a file is shown" hidden>Autoplay</button>
+  <span id="st-model" class="seg" hidden><button data-mode="wire" title="Wireframe">Wire</button><button data-mode="solid" title="Shaded, without materials">Solid</button><button data-mode="textured" title="With materials and textures">Textured</button><button data-mode="lit" title="With materials, under the lights in the file">Lit</button></span>
   <button id="st-zoom" class="on" title="Zoom (click for 100 %)" hidden></button>
   <span id="st-enc"></span>
   <span id="st-eol"></span>

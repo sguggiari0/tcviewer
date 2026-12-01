@@ -16,7 +16,8 @@ PAPAPARSE_VER=5.7.1
 TABULATOR_VER=6.7.1
 GHMD_VER=5.9.0
 AGPSD_VER=34.2.3
-THREE_VER=0.147.0   # the last release with loaders that are plain scripts (examples/js)
+THREE_VER=0.187.0
+OCCT_VER=0.0.23
 JSZIP_VER=3.10.2
 DOCX_PREVIEW_VER=0.4.1
 SHEETJS_VER=0.20.3
@@ -114,17 +115,45 @@ fetch xlsx "https://cdn.sheetjs.com/xlsx-$SHEETJS_VER/xlsx-$SHEETJS_VER.tgz" "xl
 mkdir -p "$VENDOR/xlsx"
 cp "$DL/xlsx/x/package/dist/xlsx.mini.min.js" "$DL/xlsx/x/package/LICENSE" "$VENDOR/xlsx/"
 
-# 3D models: three.js with its loaders and orbit controls (fflate is what the FBX and 3MF
-# loaders unpack with).
+# 3D models: three.js with the loaders used, the orbit controls and what those import. three.js
+# comes as modules that import each other as 'three', which a browser only understands with
+# an import map; here the references are rewritten to relative paths instead.
 npm three "$THREE_VER"
-mkdir -p "$VENDOR/three"
 H="$DL/three/x/package"
-cp "$H/build/three.min.js" "$H/LICENSE" "$H/examples/js/controls/OrbitControls.js" "$H/examples/js/libs/fflate.min.js" "$VENDOR/three/"
-for loader in OBJ MTL STL PLY GLTF FBX Collada 3MF TDS; do
-  cp "$H/examples/js/loaders/${loader}Loader.js" "$VENDOR/three/"
+mkdir -p "$VENDOR/three"
+cp "$H/build/three.module.js" "$H/build/three.core.js" "$H/LICENSE" "$VENDOR/three/"
+for f in controls/OrbitControls.js curves/NURBSCurve.js curves/NURBSUtils.js environments/RoomEnvironment.js \
+         libs/chevrotain.module.min.js libs/fflate.module.js utils/BufferGeometryUtils.js utils/SkeletonUtils.js \
+         loaders/3MFLoader.js loaders/ColladaLoader.js loaders/EXRLoader.js loaders/FBXLoader.js loaders/GLTFLoader.js \
+         loaders/MTLLoader.js loaders/OBJLoader.js loaders/PLYLoader.js loaders/STLLoader.js loaders/TDSLoader.js \
+         loaders/TGALoader.js loaders/USDLoader.js loaders/VRMLLoader.js \
+         loaders/collada/ColladaComposer.js loaders/collada/ColladaParser.js \
+         loaders/usd/USDAParser.js loaders/usd/USDCParser.js loaders/usd/USDComposer.js; do
+  mkdir -p "$VENDOR/three/jsm/$(dirname "$f")"
+  up="$(dirname "$f" | sed 's|[^/]*|..|g')/.."   # from the file's folder back to vendor/three
+  sed "s|from 'three'|from '$up/three.module.js'|" "$H/examples/jsm/$f" > "$VENDOR/three/jsm/$f"
 done
-cp "$H/examples/js/curves/NURBSCurve.js" "$H/examples/js/curves/NURBSUtils.js" "$VENDOR/three/"   # used by the FBX loader
-cp "$H/examples/js/environments/RoomEnvironment.js" "$VENDOR/three/"   # soft light from all around, for shiny materials
+# Patch: the reader of binary USD files does not know that vectors of doubles (and of half
+# floats) whose components are small whole numbers are stored in place, as vectors of floats
+# are; it hands back a bare number for them, and a file with such a position fails to load.
+sed -i -e 's/^\(\s*\)case TypeEnum\.Vec2i: {$/\1case TypeEnum.Vec2d:\n&/' \
+       -e 's/^\(\s*\)case TypeEnum\.Vec3i: {$/\1case TypeEnum.Vec3d:\n\1case TypeEnum.Vec3h:\n&/' \
+       -e 's/^\(\s*\)case TypeEnum\.Vec4i: {$/\1case TypeEnum.Vec4d:\n\1case TypeEnum.Vec4h:\n&/' \
+       "$VENDOR/three/jsm/loaders/usd/USDCParser.js"
+grep -q "case TypeEnum.Vec3h:$" "$VENDOR/three/jsm/loaders/usd/USDCParser.js"   # the patch must have found its place
+# Patch: texture coordinates given per corner of a face ("faceVarying") are mistaken for
+# coordinates per point when a mesh happens to have as many points as corners (a single
+# quad, say), which shears the texture. Per corner is what exporters write: prefer it.
+sed -i 's/} else if ( indices \&\& uvs\.length \/ 2 === points\.length \/ 3 ) {/} else if ( indices \&\& uvs.length \/ 2 === points.length \/ 3 \&\& ! ( triPattern \&\& uvs.length \/ 2 === numFaceVertices ) ) {/' \
+    "$VENDOR/three/jsm/loaders/usd/USDComposer.js"
+grep -q "! ( triPattern && uvs.length / 2 === numFaceVertices )" "$VENDOR/three/jsm/loaders/usd/USDComposer.js"
+
+# STEP files (CAD): OpenCascade's reader compiled to WebAssembly. Large (7 MB); loaded only for
+# such a file, in a worker.
+npm occt-import-js "$OCCT_VER"
+mkdir -p "$VENDOR/occt"
+O="$DL/occt-import-js/x/package"
+cp "$O/dist/occt-import-js.js" "$O/dist/occt-import-js.wasm" "$O"/LICENSE* "$VENDOR/occt/"
 
 cat > "$VENDOR/VERSIONS.txt" <<EOF
 ace-builds $ACE_VER (BSD-3-Clause)
@@ -135,6 +164,7 @@ tabulator-tables $TABULATOR_VER (MIT)
 github-markdown-css $GHMD_VER (MIT)
 ag-psd $AGPSD_VER (MIT)
 three $THREE_VER (MIT)
+occt-import-js $OCCT_VER (LGPL-2.1; OpenCascade Technology)
 jszip $JSZIP_VER (MIT OR GPL-3.0-or-later)
 docx-preview $DOCX_PREVIEW_VER (Apache-2.0)
 xlsx (SheetJS) $SHEETJS_VER (Apache-2.0)

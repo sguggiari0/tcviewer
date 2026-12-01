@@ -19,7 +19,7 @@ Sublime Text shows them, and pictures, sound, video, documents, 3D models, progr
 | Office documents (`docx`, `odt`, `rtf`, `pptx`) | Pages with the text, formatting, tables and pictures; slides |
 | Spreadsheets (`xlsx`, `ods`) | Sortable table per sheet |
 | Fonts (`ttf`, `otf`, `woff`, `woff2`) | Specimen set in the font, with its names and glyph count |
-| 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`) | The model, to turn, move and zoom |
+| 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`, `usd*`, `x3d`, `x`, `wrl`, `step`) | The model, to turn, move and zoom; as wireframe, plain, textured or lit |
 | Programs (`exe`, `dll`, `sys`, Total Commander plugins, …) | Icon, description, version, company, and what the file is |
 | Archives (`zip`, `7z`, `rar`, `tar`, `gz`, `cab`, `iso`, …) | What is in them: totals, and the list of entries |
 | Any other text file | Plain text, same look |
@@ -79,13 +79,22 @@ A font is shown by a specimen set in it: its name, family, style, version and gl
 sample lines in rising sizes, the common characters, then every character it has a glyph for,
 and at the end the notices stored in the file (designer, foundry, copyright, licence).
 
-A 3D model is loaded by three.js and shown lit, on a grid at its base, with the materials and
-textures it names (taken from next to the file). Drag turns it, the right mouse button (or
-Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first view. The status
-bar counts objects, triangles and vertices and gives the size in the model's units. OBJ,
-Collada and glTF files can also be read as text (**Raw**). Not shown: Blender (`blend`),
-Alembic, STEP, USD, DirectX `x` and X3D files, for which there is no loader (those that are
-text appear as text).
+A 3D model is shown on a grid at its base, with the materials and textures it names (taken
+from next to the file). Drag turns it, the right mouse button (or Ctrl / Shift and drag) moves
+it, the wheel zooms, Home brings back the first view. The status bar switches how it is drawn
+(remembered): **Wire** (wireframe), **Solid** (shaded in plain white), **Textured** (its
+materials and textures, lit from the camera and all around) and **Lit** (its materials under
+the lights the file itself contains). Only what a file has is on offer: an STL file has no
+materials, so there is no Textured; most files have no lights, so there is no Lit. The
+status bar also counts objects, triangles, vertices and lights and gives the size in the
+model's units. Models in a text format can also be read as text (**Raw**).
+
+OBJ, STL, PLY, glTF, FBX, Collada, 3MF, 3D Studio, USD (`usd`, `usda`, `usdc`, `usdz`) and
+VRML files are loaded by three.js; X3D and DirectX `x` (text) files by readers of the
+plugin's own (`app/model-formats.js`); STEP files (CAD) by OpenCascade, which takes a
+second or two and is the largest part of the plugin (7 MB). Not shown: Blender (`blend`) and
+Alembic (`abc`) files, for which no reader exists that runs in a browser; export them to one
+of the formats above.
 
 A program file (application, library, driver, plugin) is shown by what it says about itself:
 its icon, description, product, company, version and copyright, whether it is 32 or 64 bit and
@@ -198,6 +207,8 @@ rest with existing libraries:
 | Own readers (`app/office.js`), unzipping with the browser engine | OpenDocument Text, PowerPoint, RTF; fallback for Word and Excel |
 | The browser engine's font loading | Fonts |
 | [three.js](https://threejs.org/) with its loaders and orbit controls | 3D models |
+| [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade as WebAssembly, in a worker) | STEP files |
+| Own readers (`app/model-formats.js`) | X3D and DirectX models |
 | Windows' version and icon functions, and a reader for program headers, in the plugin | Programs |
 | A zip directory reader in the plugin; `tar.exe` of Windows for other formats | Archives |
 | Windows' thumbnails, from the plugin | Still of a video that is not played, cover of an audio file |
@@ -252,4 +263,4 @@ at the end. Your own configuration is only read:
 ## Roadmap
 
 Next file types, to be added as further views in `app/` (the host already serves any local
-file to the page): further 3D formats (blend, usd, step) and playing AVI.
+file to the page): Blender and Alembic files, and playing AVI.

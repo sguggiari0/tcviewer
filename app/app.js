@@ -31,7 +31,7 @@ const kindOf = ext =>
     /^(xlsx|xlsm|ods)$/.test(ext) ? 'sheets' :
     /^(ttf|otf|woff2?)$/.test(ext) ? 'font' :
     /^(avi|wmv|mpe?g)$/.test(ext) ? 'still' :
-    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds)$/.test(ext) ? 'model' :
+    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd[acz]?|x3d|x|wrl|step|stp)$/.test(ext) ? 'model' :
     /^(exe|dll|sys|ocx|cpl|scr|drv|efi|mui|ax|pyd|node|com|w[lcfd]x(64)?)$/.test(ext) ? 'program' :
     /^(zip|cbz|jar|apk|epub|whl|nupkg|vsix|xpi|war|aar|kmz|ipa|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|zst|cab|iso|cbr|cb7|cpio|lzh)$/.test(ext) ? 'archive' :
     /^(mp3|wav|flac|ogg|oga|opus|m4a|aac|weba)$/.test(ext) ? 'audio' :
@@ -39,7 +39,7 @@ const kindOf = ext =>
     /^(png|apng|jpe?g|jfif|gif|bmp|ico|webp|avif|svg|tiff?|heic|heif|jxr|wdp|psd|psb)$/.test(ext) ? 'image' : 'code';
 // The raw text is on offer for every formatted kind that is text: of the images, only SVG; of
 // the 3D models, those in a text format.
-const hasRawView = () => state.kind in FORMATTED && (state.kind !== 'image' || state.ext === 'svg') && (state.kind !== 'model' || /^(obj|dae|gltf)$/.test(state.ext));
+const hasRawView = () => state.kind in FORMATTED && (state.kind !== 'image' || state.ext === 'svg') && (state.kind !== 'model' || MODEL_TEXT.test(state.ext));
 
 // Extensions Ace's own list does not know or gets wrong (.fs is Forth there, .conf
 // Cuttlefish), and fence names used in Markdown.
@@ -68,6 +68,7 @@ const state = {
     sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
     sheet: 0,
     autoplay: false,
+    modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -871,111 +872,168 @@ function showDocument() {
 
 // --- 3D models ------------------------------------------------------------------
 
-const MODEL_FORMATS = { obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio' };
-// The scripts of three.js a format needs, besides three.js itself and the orbit controls.
-const MODEL_SCRIPTS = { obj: ['OBJLoader', 'MTLLoader'], stl: ['STLLoader'], ply: ['PLYLoader'], gltf: ['GLTFLoader'], glb: ['GLTFLoader'],
-    fbx: ['fflate.min', 'NURBSUtils', 'NURBSCurve', 'FBXLoader'], dae: ['ColladaLoader'], '3mf': ['fflate.min', '3MFLoader'], '3ds': ['TDSLoader'] };
-const MODEL_Z_UP = /^(stl|ply|3mf)$/;   // formats in which "up" is usually the z axis
-let model = null;        // the scene on screen: { renderer, scene, camera, controls, draw }
+const MODEL_FORMATS = { obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio',
+    usd: 'USD', usda: 'USD', usdc: 'USD', usdz: 'USD', x3d: 'X3D', x: 'DirectX', wrl: 'VRML', step: 'STEP', stp: 'STEP' };
+// The module of three.js that loads a format, and the name of the loader in it.
+const MODEL_LOADERS = { obj: ['OBJLoader'], stl: ['STLLoader'], ply: ['PLYLoader'], gltf: ['GLTFLoader'], glb: ['GLTFLoader'], fbx: ['FBXLoader'], dae: ['ColladaLoader'],
+    '3mf': ['3MFLoader', 'ThreeMFLoader'], '3ds': ['TDSLoader'], usd: ['USDLoader'], usda: ['USDLoader'], usdc: ['USDLoader'], usdz: ['USDLoader'], wrl: ['VRMLLoader'] };
+const MODEL_Z_UP = /^(stl|ply|3mf|step|stp)$/;   // formats in which "up" is usually the z axis
+const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp)$/;   // formats that can also be read as text
+// The ways to look at a model, in the order of the status bar. Which are on offer depends on
+// what the file holds: "textured" needs materials, "lit" lights of the file's own.
+const MODEL_MODES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
+let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
+let stepWorker = null;   // reading a STEP file, which can take a while
 
 function closeModel() {
+    if (stepWorker) stepWorker.terminate();
+    stepWorker = null;
     if (!model) return;
     model.observer.disconnect();
     model.controls.dispose();
-    if (model.scene.environment) model.scene.environment.dispose();
+    if (model.environment) model.environment.dispose();
+    const materials = new Set([model.wire, model.solid]);
     model.scene.traverse(node => {
         if (node.geometry) node.geometry.dispose();
-        for (const material of [].concat(node.material || [])) {
-            for (const value of Object.values(material)) if (value && value.isTexture) value.dispose();
-            material.dispose();
-        }
+        for (const material of [].concat(node.material || [], node.userData.material || [])) materials.add(material);
     });
+    for (const material of materials) {
+        for (const value of Object.values(material)) if (value && value.isTexture) value.dispose();
+        material.dispose();
+    }
     model.renderer.dispose();
     model.renderer.forceContextLoss();
     model.renderer.domElement.remove();
     model = null;
 }
 
-// A model is loaded by three.js and shown lit from the camera, on a grid at its base. It can
-// be turned (drag), moved (right button, or Ctrl / Shift and drag) and zoomed (wheel); Home
-// brings back the first view. Files it refers to (materials, textures, buffers) are taken
-// from where the model says they are, relative to its folder.
+// A STEP file is turned into triangles by OpenCascade (WebAssembly), in a worker.
+function readStep(THREE, buffer) {
+    return new Promise((resolve, reject) => {
+        const worker = stepWorker = new Worker('step-worker.js');
+        worker.onerror = () => reject(new Error('cannot read the STEP file'));
+        worker.onmessage = e => {
+            worker.terminate();
+            if (stepWorker === worker) stepWorker = null;
+            if (!e.data || !e.data.meshes) return reject(new Error(e.data && e.data.error || 'cannot read the STEP file'));
+            const meshes = e.data.meshes.map(part => {
+                const geometry = new THREE.BufferGeometry();
+                geometry.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
+                if (part.normal) geometry.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
+                geometry.setIndex(new THREE.BufferAttribute(part.index, 1));
+                if (!part.normal) geometry.computeVertexNormals();
+                const material = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.6, metalness: 0.1, side: THREE.DoubleSide });   // faces of open shells are seen from both sides
+                if (part.color) material.color.setRGB(part.color[0], part.color[1], part.color[2], THREE.SRGBColorSpace);
+                return Object.assign(new THREE.Mesh(geometry, material), { name: part.name || '' });
+            });
+            const build = node => {
+                const group = Object.assign(new THREE.Group(), { name: node.name || '' });
+                for (const i of node.meshes) if (meshes[i]) group.add(meshes[i]);
+                for (const child of node.children) group.add(build(child));
+                return group;
+            };
+            resolve(build(e.data.root));
+        };
+        worker.postMessage(buffer, [buffer]);
+    });
+}
+
+// A model is loaded by three.js and shown on a grid at its base. It can be turned (drag),
+// moved (right button, or Ctrl / Shift and drag) and zoomed (wheel); Home brings back the
+// first view. Files it refers to (materials, textures, buffers) are taken from where the
+// model says they are, relative to its folder.
 async function showModel() {
     const turn = renders, ext = state.ext;
-    for (const name of ['three.min', 'OrbitControls', 'RoomEnvironment', ...MODEL_SCRIPTS[ext]]) await loadScript(`vendor/three/${name}.js`);
+    const THREE = await import('./vendor/three/three.module.js');
+    const addon = async name => import(`./vendor/three/jsm/${name}.js`);
+    const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
     if (turn !== renders) return;
     const url = fileUrl(state.path) + '?' + state.id, folder = url.slice(0, url.lastIndexOf('/') + 1);
     const manager = new THREE.LoadingManager();
-    const load = (loader, from = url) => new Promise((resolve, reject) => loader.load(from, resolve, undefined, () => reject(new Error('cannot read the model'))));
+    const load = (loader, from = url) => new Promise((resolve, reject) => loader.load(from, resolve, undefined, e => reject(e instanceof Error ? e : new Error('cannot read the model'))));
+    const loader = async (which = MODEL_LOADERS[ext]) => new ((await addon('loaders/' + which[0]))[which[1] || which[0]])(manager);
     const plain = () => new THREE.MeshStandardMaterial({ color: 0x8f959e, roughness: 0.7, metalness: 0.05 });
-    let object;
+    const texture = name => {   // a picture the model names, relative to its folder
+        const map = new THREE.TextureLoader(manager).load(folder + name.split(/[\\/]/).map(encodeURIComponent).join('/'));
+        return Object.assign(map, { colorSpace: THREE.SRGBColorSpace, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
+    };
+    let object, hasMaterials = true;
     if (ext === 'obj') {
-        const loader = new THREE.OBJLoader(manager);
+        const objLoader = await loader();
         await loadText();   // names the material library, if it has one
         const library = turn === renders && /^mtllib[ \t]+(.+?)\s*$/m.exec(state.text);
-        if (library) await load(new THREE.MTLLoader(manager), folder + encodeURIComponent(library[1])).then(materials => { materials.preload(); loader.setMaterials(materials); }, () => {});
-        object = await load(loader);
+        hasMaterials = false;
+        if (library) await load(await loader(['MTLLoader']), folder + encodeURIComponent(library[1])).then(materials => { materials.preload(); objLoader.setMaterials(materials); hasMaterials = true; }, () => {});
+        object = await load(objLoader);
     } else if (ext === 'stl' || ext === 'ply') {
-        const geometry = await load(ext === 'stl' ? new THREE.STLLoader(manager) : new THREE.PLYLoader(manager));
+        const geometry = await load(await loader());
         if (!geometry.attributes.normal) geometry.computeVertexNormals();
         const material = plain();
-        if (geometry.attributes.color) Object.assign(material, { vertexColors: true, color: new THREE.Color(0xffffff) });
+        hasMaterials = !!geometry.attributes.color;
+        if (hasMaterials) Object.assign(material, { vertexColors: true, color: new THREE.Color(0xffffff) });
         object = geometry.index || ext === 'stl' ? new THREE.Mesh(geometry, material) :
-            new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: !!geometry.attributes.color, color: 0xb4b8c0 }));
-    } else if (ext === 'gltf' || ext === 'glb') {
-        object = (await load(new THREE.GLTFLoader(manager))).scene;
-    } else if (ext === 'dae') {
-        object = (await load(new THREE.ColladaLoader(manager))).scene;
+            new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: hasMaterials, color: 0xb4b8c0 }));
+    } else if (ext === 'x3d' || ext === 'x') {
+        await Promise.all([loadScript('model-formats.js'), loadText()]);
+        if (turn !== renders) return;
+        object = ext === 'x3d' ? tcvModelFormats.parseX3D(state.text, THREE, texture) : tcvModelFormats.parseX(state.text, THREE, texture);
+    } else if (ext === 'step' || ext === 'stp') {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw new Error('cannot read the file');
+        object = await readStep(THREE, await response.arrayBuffer());
     } else {
-        object = await load(ext === 'fbx' ? new THREE.FBXLoader(manager) : ext === '3mf' ? new THREE.ThreeMFLoader(manager) : new THREE.TDSLoader(manager));
+        const result = await load(await loader());
+        object = result.scene || result;   // glTF and Collada hand over more than the scene
     }
     if (turn !== renders) return;
     if (MODEL_Z_UP.test(ext)) object.rotation.x = -Math.PI / 2;
     object.updateMatrixWorld(true);
 
-    // What there is: meshes, triangles, vertices, and the size of it all.
-    let meshes = 0, triangles = 0, vertices = 0;
+    // What there is: meshes, triangles, vertices, lights, and the size of it all.
+    let meshes = 0, triangles = 0, vertices = 0, lights = 0, surfaces = 0;
     object.traverse(node => {
+        if (node.isLight) lights++;
         if (!node.geometry || !node.geometry.attributes.position) return;
         meshes++;
         vertices += node.geometry.attributes.position.count;
-        if (node.isMesh) triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
-        if (node.isMesh && !node.material) node.material = plain();
+        if (!node.isMesh) return;
+        surfaces++;
+        triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
+        if (!node.material) node.material = plain();
+        node.userData.material = node.material;   // its own, for the modes that show it
     });
-    const box = new THREE.Box3().setFromObject(object);
+    const box = new THREE.Box3();
+    object.traverse(node => { if (node.geometry && node.geometry.attributes.position) box.expandByObject(node); });   // lights and cameras do not count
     if (!meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()), radius = Math.max(size.length() / 2, 1e-6);
 
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, radius / 100, radius * 200);
-    const lamp = new THREE.DirectionalLight(0xffffff, 0.55);   // shines from the camera, a little from the side
+    const lamp = new THREE.DirectionalLight(0xffffff, 1.6);   // shines from the camera, a little from the side
     lamp.position.set(0.4, 0.6, 1);
     camera.add(lamp);
+    const fill = new THREE.AmbientLight(0xffffff, 0.25);   // with the file's own lights: so that nothing is pitch black
     const grid = new THREE.GridHelper(radius * 4, 20, 0x808080, 0x808080);
     grid.position.set(center.x, box.min.y, center.z);
     Object.assign(grid.material, { transparent: true, opacity: 0.22 });
-    scene.add(object, camera, grid);
+    scene.add(object, camera, grid, fill);
     // The first view: from the front right, a little from above, as far away as it takes for
     // the whole model to be in the picture, whatever the shape of the window.
     let moved = false;
     const frame = () => {
         const half = THREE.MathUtils.degToRad(camera.fov) / 2, narrow = Math.min(half, Math.atan(Math.tan(half) * camera.aspect));
-        camera.position.copy(center).add(new THREE.Vector3(0.9, 0.55, 1).normalize().multiplyScalar(radius / Math.sin(narrow)));
+        camera.position.copy(center).add(new THREE.Vector3(0.9, 0.55, 1).normalize().multiplyScalar(radius * 1.08 / Math.sin(narrow)));
     };
 
     closeModel();
     show('model');
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.outputEncoding = THREE.sRGBEncoding;
     renderer.setPixelRatio(window.devicePixelRatio || 1);
     // Light from all around (a plain room), which is also what shiny materials reflect.
-    const room = new THREE.PMREMGenerator(renderer);
-    scene.environment = room.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+    const room = new THREE.PMREMGenerator(renderer), environment = room.fromScene(new RoomEnvironment(), 0.04).texture;
     room.dispose();
     $('model').replaceChildren(renderer.domElement);
-    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(center);
-    controls.update();
-    controls.saveState();
     // Drawn when something changed (the view, the window, a texture that arrived), not all the time.
     let pending = 0;
     const draw = () => { pending = pending || requestAnimationFrame(() => { pending = 0; if (model && model.renderer === renderer) renderer.render(scene, camera); }); };
@@ -998,11 +1056,37 @@ async function showModel() {
     controls.addEventListener('start', () => { moved = true; });
     manager.onLoad = draw;
     for (const delay of [200, 800, 2500]) setTimeout(draw, delay);   // textures decoded after the model was handed over
-    model = { renderer, scene, camera, controls, draw, observer };
+    const ink = getComputedStyle(document.documentElement).getPropertyValue('--fg').trim() || '#d0d0d0';
+    model = {
+        THREE, renderer, scene, camera, controls, draw, observer, environment, lamp, fill, root: object,
+        wire: new THREE.MeshBasicMaterial({ color: new THREE.Color(ink), wireframe: true }),
+        solid: new THREE.MeshStandardMaterial({ color: 0xe4e4e4, roughness: 0.8, metalness: 0 }),
+        modes: surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(lights ? ['lit'] : [])] : [],
+    };
+    setModelMode(store.get('model.mode') || 'textured', false);
     fit();
     const round = n => +n.toPrecision(3);
     state.info = [plural(meshes, 'object'), triangles && plural(Math.round(triangles), 'triangle'), plural(vertices, 'vertex').replace('vertexs', 'vertices'),
-        `${round(size.x)} × ${round(size.y)} × ${round(size.z)}`].filter(Boolean).join(', ');
+        lights && plural(lights, 'light'), `${round(size.x)} × ${round(size.y)} × ${round(size.z)}`].filter(Boolean).join(', ');
+}
+
+// Switches how the model is drawn: as a wireframe; shaded in plain white; with its own
+// materials and textures; or, in the last two cases lit by the camera's lamp and the room
+// around, with its materials under the lights the file itself contains.
+function setModelMode(wanted, remember = true) {
+    if (!model) return;
+    if (remember) store.set('model.mode', wanted);
+    const modes = model.modes, mode = modes.includes(wanted) ? wanted : modes.includes('textured') ? 'textured' : modes.includes('solid') ? 'solid' : '';
+    state.modelMode = mode;
+    model.root.traverse(node => {
+        if (node.isMesh) node.material = mode === 'wire' ? model.wire : mode === 'solid' ? model.solid : node.userData.material;
+        if (node.isLight) node.visible = mode === 'lit';
+    });
+    model.lamp.visible = mode !== 'lit';
+    model.fill.visible = mode === 'lit';
+    model.scene.environment = mode === 'lit' ? null : model.environment;
+    model.draw();
+    updateStatus();
 }
 
 // --- programs (exe, dll, ...) ---------------------------------------------------
@@ -1554,6 +1638,11 @@ function updateStatus() {
     $('st-fit').classList.toggle('on', state.fit);
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
     $('st-autoplay').classList.toggle('on', state.autoplay);
+    $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
+    for (const button of $('st-model').children) {
+        button.hidden = !(model && model.modes.includes(button.dataset.mode));
+        button.classList.toggle('on', button.dataset.mode === state.modelMode);
+    }
     $('st-zoom').textContent = Math.round(state.shownZoom * 100) + '%';
     $('st-enc').textContent = file ? state.encoding : '';
     $('st-eol').textContent = file ? state.eol : '';
@@ -1593,6 +1682,7 @@ $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
 $('st-checker').addEventListener('click', () => setChecker(!state.checker));
 $('st-fit').addEventListener('click', () => setFit(!state.fit));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
+for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
 $('st-zoom').addEventListener('click', () => zoomImage(0));
 
 // --- scrolling, searching, copying (Lister commands) -------------------------

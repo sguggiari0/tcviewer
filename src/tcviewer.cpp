@@ -329,7 +329,7 @@ const wchar_t* MimeType(const std::wstring& path) {
         {L".webp", L"image/webp"}, {L".avif", L"image/avif"}, {L".bmp", L"image/bmp"},
         {L".ico", L"image/x-icon"},
         {L".htm", L"text/html; charset=utf-8"}, {L".xhtml", L"application/xhtml+xml"}, {L".pdf", L"application/pdf"},
-        {L".json", L"application/json"}, {L".txt", L"text/plain"}, {L".woff", L"font/woff"}, {L".woff2", L"font/woff2"},
+        {L".json", L"application/json"}, {L".txt", L"text/plain"}, {L".wasm", L"application/wasm"}, {L".mjs", L"text/javascript; charset=utf-8"}, {L".woff", L"font/woff"}, {L".woff2", L"font/woff2"},
         {L".ttf", L"font/ttf"}, {L".otf", L"font/otf"},
         {L".mp3", L"audio/mpeg"}, {L".wav", L"audio/wav"}, {L".flac", L"audio/flac"}, {L".ogg", L"audio/ogg"},
         {L".oga", L"audio/ogg"}, {L".opus", L"audio/ogg"}, {L".m4a", L"audio/mp4"}, {L".aac", L"audio/aac"},
@@ -1392,7 +1392,8 @@ bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
         return starts("PK\3\4", 4) && *fileSize <= G().cfg.maxImageBytes;
     if (HasExtension(path, {L".rtf"}) && starts("{\\rtf", 5)) return *fileSize <= G().cfg.maxImageBytes;
     // 3D models (read by the page), programs, and archives (listed by the plugin).
-    if (HasExtension(path, {L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf"}))
+    if (HasExtension(path, {L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf", L".usd", L".usda", L".usdc", L".usdz",
+                            L".x3d", L".x", L".wrl", L".step", L".stp"}))
         return n > 0 && *fileSize <= G().cfg.maxImageBytes;
     if (IsProgram(path)) return starts("MZ", 2);
     if (IsZipArchive(path)) return starts("PK\3\4", 4) || starts("PK\5\6", 4);

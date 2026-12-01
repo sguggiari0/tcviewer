@@ -21,6 +21,7 @@ if [ -n "${TCV_FILES:-}" ]; then
 else   # every sample, and a program and archives of other kinds (see expect.sh)
     cp test/preview_samples/*/* build/tc/files/ 2>/dev/null   # files only: the folders inside are left out
     make_extras build/tc/files
+    rm -f build/tc/files/scene.step   # takes two seconds to read, longer than the walk waits; test/corpus.sh covers it
 fi
 # The plugin's player never starts by itself (and the AVI is shown as a still), so all stays silent.
 # Folders to look at: one with content, and two whose names look like they had an extension.
