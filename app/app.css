@@ -36,6 +36,8 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 :root.tc-dark { --status-bg: #202020; --status-fg: #dcdcdc; --status-line: #7e7e7e; }
 #status { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 14px; height: var(--status-height, 17.34px); padding: calc(3 * var(--px)) 8px 0 calc(2 * var(--px)); background: var(--status-bg); border-top: var(--px) solid var(--status-line); color: var(--status-fg); font: 9pt "Segoe UI", system-ui, sans-serif; white-space: nowrap; overflow: hidden; user-select: none; }
 #status span:empty { display: none; }
+#status > * { flex: none; }
+#status #st-info { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }   /* gives way to the buttons */
 #status button { all: unset; cursor: pointer; opacity: .6; }
 #status button:hover { opacity: 1; text-decoration: underline; }
 #status button.on { opacity: 1; }
@@ -213,7 +215,8 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #office .rendition .docx-wrapper > section.docx { margin-bottom: 16px; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); max-width: 100%; box-sizing: border-box; color: #000; user-select: text; }
 
 /* --- 3D models: the canvas fills the view ----------------------------------------------- */
-#model { overflow: hidden; outline: none; cursor: grab; }
+/* The background is the grey of a 3D program's viewport, on which black wires and a grey model show. */
+#model { overflow: hidden; outline: none; cursor: grab; background: #3d3d3d; }
 #model:active { cursor: grabbing; }
 #model canvas { display: block; outline: none; }
 

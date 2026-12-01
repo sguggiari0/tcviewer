@@ -69,6 +69,7 @@ const state = {
     sheet: 0,
     autoplay: false,
     modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
+    showSkeleton: false, showSkin: true,   // of a rigged 3D model
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -877,11 +878,17 @@ const MODEL_FORMATS = { obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glT
 // The module of three.js that loads a format, and the name of the loader in it.
 const MODEL_LOADERS = { obj: ['OBJLoader'], stl: ['STLLoader'], ply: ['PLYLoader'], gltf: ['GLTFLoader'], glb: ['GLTFLoader'], fbx: ['FBXLoader'], dae: ['ColladaLoader'],
     '3mf': ['3MFLoader', 'ThreeMFLoader'], '3ds': ['TDSLoader'], usd: ['USDLoader'], usda: ['USDLoader'], usdc: ['USDLoader'], usdz: ['USDLoader'], wrl: ['VRMLLoader'] };
-const MODEL_Z_UP = /^(stl|ply|3mf|step|stp)$/;   // formats in which "up" is usually the z axis
 const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp)$/;   // formats that can also be read as text
 // The ways to look at a model, in the order of the status bar. Which are on offer depends on
 // what the file holds: "textured" needs materials, "lit" lights of the file's own.
 const MODEL_MODES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
+// What a format lays down about its coordinates, where it does: which axis points up, whether
+// the axes are right- or left-handed, and the unit of length. (Formats that leave it to the
+// file, or say nothing, are dealt with in modelConvention.)
+const MODEL_CONVENTIONS = { gltf: ['Y', 'right', 'm'], glb: ['Y', 'right', 'm'], x3d: ['Y', 'right', 'm'], wrl: ['Y', 'right', 'm'], x: ['Y', 'left', ''],
+    '3mf': ['Z', 'right', 'mm'], step: ['Z', 'right', 'mm'], stp: ['Z', 'right', 'mm'] };
+const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.3048, 'ft'], [1000, 'km']];
+const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
 
@@ -889,11 +896,12 @@ function closeModel() {
     if (stepWorker) stepWorker.terminate();
     stepWorker = null;
     if (!model) return;
+    model.playing = false;
     model.observer.disconnect();
     model.controls.dispose();
     if (model.environment) model.environment.dispose();
     const materials = new Set([model.wire, model.solid]);
-    model.scene.traverse(node => {
+    for (const scene of [model.scene, model.compass]) scene.traverse(node => {
         if (node.geometry) node.geometry.dispose();
         for (const material of [].concat(node.material || [], node.userData.material || [])) materials.add(material);
     });
@@ -907,8 +915,10 @@ function closeModel() {
     model = null;
 }
 
-// A STEP file is turned into triangles by OpenCascade (WebAssembly), in a worker.
-function readStep(THREE, buffer) {
+// A STEP file is turned into triangles by OpenCascade (WebAssembly), in a worker. It hands
+// over one piece per face of a shape; the faces of a shape are put together again here, with
+// their triangles wound the way their normals point.
+function readStep(THREE, merge, buffer) {
     return new Promise((resolve, reject) => {
         const worker = stepWorker = new Worker('step-worker.js');
         worker.onerror = () => reject(new Error('cannot read the STEP file'));
@@ -916,19 +926,34 @@ function readStep(THREE, buffer) {
             worker.terminate();
             if (stepWorker === worker) stepWorker = null;
             if (!e.data || !e.data.meshes) return reject(new Error(e.data && e.data.error || 'cannot read the STEP file'));
-            const meshes = e.data.meshes.map(part => {
-                const geometry = new THREE.BufferGeometry();
-                geometry.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
-                if (part.normal) geometry.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
-                geometry.setIndex(new THREE.BufferAttribute(part.index, 1));
-                if (!part.normal) geometry.computeVertexNormals();
-                const material = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.6, metalness: 0.1, side: THREE.DoubleSide });   // faces of open shells are seen from both sides
-                if (part.color) material.color.setRGB(part.color[0], part.color[1], part.color[2], THREE.SRGBColorSpace);
-                return Object.assign(new THREE.Mesh(geometry, material), { name: part.name || '' });
+            const geometries = e.data.meshes.map(part => {
+                const geometry = new THREE.BufferGeometry(), p = part.position, n = part.normal, index = part.index;
+                for (let i = 0; n && i + 2 < index.length; i += 3) {   // a triangle that turns its back on its normals is turned round
+                    const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
+                    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2], vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+                    const facing = (uy * vz - uz * vy) * (n[a] + n[b] + n[c]) + (uz * vx - ux * vz) * (n[a + 1] + n[b + 1] + n[c + 1]) + (ux * vy - uy * vx) * (n[a + 2] + n[b + 2] + n[c + 2]);
+                    if (facing < 0) [index[i + 1], index[i + 2]] = [index[i + 2], index[i + 1]];
+                }
+                geometry.setAttribute('position', new THREE.BufferAttribute(p, 3));
+                if (n) geometry.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+                geometry.setIndex(new THREE.BufferAttribute(index, 1));
+                if (!n) geometry.computeVertexNormals();
+                return geometry;
             });
             const build = node => {
                 const group = Object.assign(new THREE.Group(), { name: node.name || '' });
-                for (const i of node.meshes) if (meshes[i]) group.add(meshes[i]);
+                const byColor = new Map();   // the faces of this shape, by colour
+                for (const i of node.meshes) {
+                    const key = e.data.meshes[i] && e.data.meshes[i].color ? e.data.meshes[i].color.join() : '';
+                    if (geometries[i]) byColor.set(key, [...(byColor.get(key) || []), geometries[i]]);
+                }
+                for (const [key, list] of byColor) {
+                    const material = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.6, metalness: 0.1, side: THREE.DoubleSide });   // shells may be open
+                    if (key) material.color.setRGB(...key.split(',').map(Number), THREE.SRGBColorSpace);
+                    const geometry = list.length > 1 ? merge(list) : list[0];
+                    if (list.length > 1) list.forEach(g => g.dispose());
+                    group.add(Object.assign(new THREE.Mesh(geometry, material), { name: node.name || '' }));
+                }
                 for (const child of node.children) group.add(build(child));
                 return group;
             };
@@ -938,10 +963,45 @@ function readStep(THREE, buffer) {
     });
 }
 
-// A model is loaded by three.js and shown on a grid at its base. It can be turned (drag),
-// moved (right button, or Ctrl / Shift and drag) and zoomed (wheel); Home brings back the
-// first view. Files it refers to (materials, textures, buffers) are taken from where the
-// model says they are, relative to its folder.
+// The value of a property in the settings of a binary or text FBX file (UpAxis, UnitScaleFactor).
+function fbxSetting(bytes, name) {
+    const text = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 1 << 20)));
+    const ascii = new RegExp(`"${name}"\\s*,[^\\n]*,\\s*(-?[\\d.]+)\\s*$`, 'm').exec(text);
+    if (ascii) return Number(ascii[1]);
+    const at = text.indexOf(name + 'S');   // binary: the name, then three more strings (type, label, flags), then the value
+    if (at < 0) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let pos = at + name.length;
+    for (let i = 0; i < 3 && pos + 5 <= bytes.length && bytes[pos] === 0x53; i++) pos += 5 + view.getUint32(pos + 1, true);
+    if (pos + 9 > bytes.length) return null;
+    return bytes[pos] === 0x49 ? view.getInt32(pos + 1, true) : bytes[pos] === 0x44 ? view.getFloat64(pos + 1, true) : null;
+}
+
+// How the coordinates of this model are meant: { up, handed, unit, stated }. `stated` is
+// whether the file or its format says so; otherwise it is what such files usually do.
+function modelConvention(ext, object, text, bytes) {
+    const fixed = MODEL_CONVENTIONS[ext];
+    if (fixed) return { up: fixed[0], handed: fixed[1], unit: fixed[2], stated: true };
+    if (ext === 'dae') {
+        const up = /<up_axis>\s*([XYZ])_UP/.exec(text), unit = /<unit\b[^>]*\bmeter="([^"]+)"/.exec(text);
+        return { up: up ? up[1] : 'Y', handed: 'right', unit: unit ? unitName(Number(unit[1])) : '', stated: !!(up || unit) };
+    }
+    if (/^usd/.test(ext)) {   // the loader turns a model whose z axis points up; text files also name the unit
+        const up = /\bupAxis\s*=\s*"([XYZ])"/.exec(text || ''), unit = /\bmetersPerUnit\s*=\s*([\d.eE+-]+)/.exec(text || '');
+        return { up: up ? up[1] : Math.abs(object.rotation.x + Math.PI / 2) < 1e-6 ? 'Z' : 'Y', handed: 'right', unit: unit ? unitName(Number(unit[1])) : '', stated: true };
+    }
+    if (ext === 'fbx' && bytes) {
+        const up = fbxSetting(bytes, 'UpAxis'), scale = fbxSetting(bytes, 'UnitScaleFactor');   // the scale is in centimetres
+        return { up: ['X', 'Y', 'Z'][up] || 'Y', handed: 'right', unit: scale ? unitName(scale / 100) : '', stated: up != null || !!scale };
+    }
+    return { up: /^(stl|ply)$/.test(ext) ? 'Z' : 'Y', handed: 'right', unit: '', stated: false };
+}
+
+// A model is loaded by three.js and shown over a ground grid, with the axes at the origin and,
+// in the corner, how they are turned. It can be turned (drag), moved (right button, or
+// Ctrl / Shift and drag) and zoomed (wheel); Home brings back the first view. Files it refers
+// to (materials, textures, buffers) are taken from where the model says they are, relative to
+// its folder.
 async function showModel() {
     const turn = renders, ext = state.ext;
     const THREE = await import('./vendor/three/three.module.js');
@@ -952,16 +1012,22 @@ async function showModel() {
     const manager = new THREE.LoadingManager();
     const load = (loader, from = url) => new Promise((resolve, reject) => loader.load(from, resolve, undefined, e => reject(e instanceof Error ? e : new Error('cannot read the model'))));
     const loader = async (which = MODEL_LOADERS[ext]) => new ((await addon('loaders/' + which[0]))[which[1] || which[0]])(manager);
+    const bytesOf = async () => {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw new Error('cannot read the file');
+        return response.arrayBuffer();
+    };
     const plain = () => new THREE.MeshStandardMaterial({ color: 0x8f959e, roughness: 0.7, metalness: 0.05 });
     const texture = name => {   // a picture the model names, relative to its folder
         const map = new THREE.TextureLoader(manager).load(folder + name.split(/[\\/]/).map(encodeURIComponent).join('/'));
         return Object.assign(map, { colorSpace: THREE.SRGBColorSpace, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
     };
-    let object, hasMaterials = true;
+    let object, hasMaterials = true, clips = [], bytes = null;
+    if (MODEL_TEXT.test(ext) && ext !== 'step' && ext !== 'stp') await loadText();   // also says how the coordinates are meant
+    if (turn !== renders) return;
     if (ext === 'obj') {
         const objLoader = await loader();
-        await loadText();   // names the material library, if it has one
-        const library = turn === renders && /^mtllib[ \t]+(.+?)\s*$/m.exec(state.text);
+        const library = /^mtllib[ \t]+(.+?)\s*$/m.exec(state.text);   // the material library, if it names one
         hasMaterials = false;
         if (library) await load(await loader(['MTLLoader']), folder + encodeURIComponent(library[1])).then(materials => { materials.preload(); objLoader.setMaterials(materials); hasMaterials = true; }, () => {});
         object = await load(objLoader);
@@ -974,25 +1040,36 @@ async function showModel() {
         object = geometry.index || ext === 'stl' ? new THREE.Mesh(geometry, material) :
             new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: hasMaterials, color: 0xb4b8c0 }));
     } else if (ext === 'x3d' || ext === 'x') {
-        await Promise.all([loadScript('model-formats.js'), loadText()]);
-        if (turn !== renders) return;
+        await loadScript('model-formats.js');
         object = ext === 'x3d' ? tcvModelFormats.parseX3D(state.text, THREE, texture) : tcvModelFormats.parseX(state.text, THREE, texture);
     } else if (ext === 'step' || ext === 'stp') {
-        const response = await fetch(url, { cache: 'no-store' });
-        if (!response.ok) throw new Error('cannot read the file');
-        object = await readStep(THREE, await response.arrayBuffer());
+        const { mergeGeometries } = await addon('utils/BufferGeometryUtils');
+        object = await readStep(THREE, mergeGeometries, await bytesOf());
+    } else if (ext === 'fbx') {
+        bytes = new Uint8Array(await bytesOf());   // read here, to look up its settings as well
+        object = (await loader()).parse(bytes.buffer, folder);
+        clips = object.animations || [];
     } else {
         const result = await load(await loader());
         object = result.scene || result;   // glTF and Collada hand over more than the scene
+        clips = result.animations || object.animations || [];
     }
     if (turn !== renders) return;
-    if (MODEL_Z_UP.test(ext)) object.rotation.x = -Math.PI / 2;
+    const convention = modelConvention(ext, object, state.textId === state.id ? state.text : '', bytes);
+    // Shown with "up" pointing up. three.js has y pointing up; a model whose z axis does is
+    // turned (the Collada and USD loaders have done so already).
+    const turned = convention.up === 'Z' && !/^(dae|usd[acz]?)$/.test(ext);
+    if (turned) object.rotation.x = -Math.PI / 2;
     object.updateMatrixWorld(true);
+    // The directions of the file's x, y and z axes on screen.
+    const axes = convention.up === 'Z' ? [[1, 0, 0], [0, 0, -1], [0, 1, 0]] : [[1, 0, 0], [0, 1, 0], [0, 0, convention.handed === 'left' ? -1 : 1]];
 
-    // What there is: meshes, triangles, vertices, lights, and the size of it all.
-    let meshes = 0, triangles = 0, vertices = 0, lights = 0, surfaces = 0;
+    // What there is: meshes, triangles, vertices, lights, bones, and the size of it all.
+    let meshes = 0, triangles = 0, vertices = 0, lights = 0, surfaces = 0, bones = 0, skinned = 0;
     object.traverse(node => {
         if (node.isLight) lights++;
+        if (node.isBone) bones++;
+        if (node.isSkinnedMesh) skinned++;
         if (!node.geometry || !node.geometry.attributes.position) return;
         meshes++;
         vertices += node.geometry.attributes.position.count;
@@ -1006,16 +1083,57 @@ async function showModel() {
     object.traverse(node => { if (node.geometry && node.geometry.attributes.position) box.expandByObject(node); });   // lights and cameras do not count
     if (!meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()), radius = Math.max(size.length() / 2, 1e-6);
+    // The ground grid: fine lines one step apart, stronger ones every ten. A step is one unit
+    // for a model a few units large, and the power of ten that suits for others.
+    const step = Math.pow(10, Math.round(Math.log10(radius / 4)));
 
-    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, radius / 100, radius * 200);
-    const lamp = new THREE.DirectionalLight(0xffffff, 1.6);   // shines from the camera, a little from the side
-    lamp.position.set(0.4, 0.6, 1);
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, radius / 100, radius * 400);
+    const lamp = new THREE.DirectionalLight(0xffffff, 1.6);   // shines from just beside the camera
+    lamp.position.set(0.25, 0.35, 1);
     camera.add(lamp);
     const fill = new THREE.AmbientLight(0xffffff, 0.25);   // with the file's own lights: so that nothing is pitch black
-    const grid = new THREE.GridHelper(radius * 4, 20, 0x808080, 0x808080);
-    grid.position.set(center.x, box.min.y, center.z);
-    Object.assign(grid.material, { transparent: true, opacity: 0.22 });
-    scene.add(object, camera, grid, fill);
+    const grid = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        uniforms: { step: { value: step }, reach: { value: radius * 30 }, middle: { value: new THREE.Vector3(center.x, 0, center.z) } },
+        vertexShader: 'varying vec3 at; void main() { vec4 world = modelMatrix * vec4(position, 1.0); at = world.xyz; gl_Position = projectionMatrix * viewMatrix * world; }',
+        fragmentShader: `uniform float step; uniform float reach; uniform vec3 middle; varying vec3 at;
+            float lines(float size) {   // 1 on a line of a grid of this size, fading out where the lines get too close to tell apart
+                vec2 cell = at.xz / size, width = fwidth(cell);
+                vec2 near = abs(fract(cell - 0.5) - 0.5) / width;
+                return (1.0 - min(min(near.x, near.y), 1.0)) * (1.0 - smoothstep(0.15, 0.6, max(width.x, width.y)));
+            }
+            void main() {
+                float strength = max(lines(step) * 0.16, lines(step * 10.0) * 0.4) * (1.0 - smoothstep(reach * 0.35, reach, distance(at.xz, middle.xz)));
+                if (strength < 0.004) discard;
+                gl_FragColor = vec4(vec3(0.72), strength);
+            }`,
+    }));
+    grid.scale.setScalar(radius * 60);
+    grid.position.set(Math.round(center.x / (step * 10)) * step * 10, 0, Math.round(center.z / (step * 10)) * step * 10);
+    grid.renderOrder = -1;
+    // The axes at the origin, one grid step long: x red, y green, z blue.
+    const AXIS_COLORS = [0xe8453c, 0x6fbf3a, 0x3d85e0];
+    const axisLines = length => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(axes.flatMap(a => [0, 0, 0, a[0] * length, a[1] * length, a[2] * length]), 3));
+        geometry.setAttribute('color', new THREE.Float32BufferAttribute(AXIS_COLORS.flatMap(c => { const k = new THREE.Color(c); return [k.r, k.g, k.b, k.r, k.g, k.b]; }), 3));
+        return new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true }));
+    };
+    const origin = axisLines(step);
+    origin.renderOrder = 10;
+    scene.add(object, camera, grid, fill, origin);
+    // The same axes once more, small, for the corner of the view: how the scene is turned.
+    const compass = new THREE.Scene(), compassCamera = new THREE.OrthographicCamera(-1.5, 1.5, 1.5, -1.5, 0.1, 10);
+    compass.add(axisLines(1));
+    axes.forEach((a, i) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 }), context = canvas.getContext('2d');
+        Object.assign(context, { font: 'bold 44px "Segoe UI", sans-serif', textAlign: 'center', textBaseline: 'middle', fillStyle: '#' + AXIS_COLORS[i].toString(16).padStart(6, '0') });
+        context.fillText('XYZ'[i], 32, 34);
+        const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
+        label.position.set(a[0] * 1.25, a[1] * 1.25, a[2] * 1.25);
+        label.scale.setScalar(0.5);
+        compass.add(label);
+    });
     // The first view: from the front right, a little from above, as far away as it takes for
     // the whole model to be in the picture, whatever the shape of the window.
     let moved = false;
@@ -1028,15 +1146,36 @@ async function showModel() {
     show('model');
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(window.devicePixelRatio || 1);
+    renderer.autoClear = false;
     // Light from all around (a plain room), which is also what shiny materials reflect.
     const room = new THREE.PMREMGenerator(renderer), environment = room.fromScene(new RoomEnvironment(), 0.04).texture;
     room.dispose();
+    scene.environment = environment;
     $('model').replaceChildren(renderer.domElement);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(center);
-    // Drawn when something changed (the view, the window, a texture that arrived), not all the time.
+    // Drawn when something changed (the view, the window, a texture that arrived), and all the
+    // time only while an animation plays.
+    const mixer = clips.length ? new THREE.AnimationMixer(object) : null, clock = new THREE.Clock();
     let pending = 0;
-    const draw = () => { pending = pending || requestAnimationFrame(() => { pending = 0; if (model && model.renderer === renderer) renderer.render(scene, camera); }); };
+    const paint = () => {
+        pending = 0;
+        if (!model || model.renderer !== renderer) return;
+        const elapsed = clock.getDelta();
+        if (mixer && model.playing) mixer.update(Math.min(elapsed, 0.1));
+        const width = $('model').clientWidth, height = $('model').clientHeight, corner = Math.round(Math.min(96, Math.max(56, Math.min(width, height) / 5)));
+        renderer.setViewport(0, 0, width, height);
+        renderer.clear();
+        renderer.render(scene, camera);
+        // The axes in the top right corner, seen from where the camera looks at the model.
+        compassCamera.position.copy(camera.position).sub(controls.target).normalize().multiplyScalar(4);
+        compassCamera.quaternion.copy(camera.quaternion);
+        renderer.clearDepth();
+        renderer.setViewport(width - corner - 6, height - corner - 6, corner, corner);
+        renderer.render(compass, compassCamera);
+        if (mixer && model.playing) draw();
+    };
+    const draw = () => { pending = pending || requestAnimationFrame(paint); };
     const fit = () => {
         const width = $('model').clientWidth, height = $('model').clientHeight;
         if (!width || !height) return;
@@ -1056,35 +1195,77 @@ async function showModel() {
     controls.addEventListener('start', () => { moved = true; });
     manager.onLoad = draw;
     for (const delay of [200, 800, 2500]) setTimeout(draw, delay);   // textures decoded after the model was handed over
-    const ink = getComputedStyle(document.documentElement).getPropertyValue('--fg').trim() || '#d0d0d0';
+    // The skeleton, as lines from joint to joint (drawn over everything, like the axes).
+    const skeleton = bones ? new THREE.SkeletonHelper(object) : null;
+    if (skeleton) scene.add(skeleton);
     model = {
-        THREE, renderer, scene, camera, controls, draw, observer, environment, lamp, fill, root: object,
-        wire: new THREE.MeshBasicMaterial({ color: new THREE.Color(ink), wireframe: true }),
-        solid: new THREE.MeshStandardMaterial({ color: 0xe4e4e4, roughness: 0.8, metalness: 0 }),
+        THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
+        skeleton, hasSkin: bones > 0 && surfaces > 0,
+        wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true }),
+        solid: new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.65, metalness: 0, side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
         modes: surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(lights ? ['lit'] : [])] : [],
     };
+    state.showSkeleton = store.get('model.skeleton') === '1';
+    state.showSkin = true;
+    if (clips.length) setModelClip(0);
     setModelMode(store.get('model.mode') || 'textured', false);
     fit();
-    const round = n => +n.toPrecision(3);
+    const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
+    const duration = clips.length ? Math.max(...clips.map(clip => clip.duration)) : 0;
     state.info = [plural(meshes, 'object'), triangles && plural(Math.round(triangles), 'triangle'), plural(vertices, 'vertex').replace('vertexs', 'vertices'),
-        lights && plural(lights, 'light'), `${round(size.x)} × ${round(size.y)} × ${round(size.z)}`].filter(Boolean).join(', ');
+        lights && plural(lights, 'light'), bones && plural(bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
+        `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,
+        convention.stated && `${convention.up} up${convention.handed === 'left' ? ', left-handed' : ''}`, `grid ${step}${unit}`].filter(Boolean).join(', ');
 }
 
-// Switches how the model is drawn: as a wireframe; shaded in plain white; with its own
-// materials and textures; or, in the last two cases lit by the camera's lamp and the room
-// around, with its materials under the lights the file itself contains.
+// Switches how the model is drawn: as a wireframe; shaded in plain grey; with its own
+// materials and textures; or with those under the lights the file itself contains. In the
+// first three the light comes from beside the camera (and, softly, from all around).
 function setModelMode(wanted, remember = true) {
     if (!model) return;
     if (remember) store.set('model.mode', wanted);
     const modes = model.modes, mode = modes.includes(wanted) ? wanted : modes.includes('textured') ? 'textured' : modes.includes('solid') ? 'solid' : '';
     state.modelMode = mode;
     model.root.traverse(node => {
-        if (node.isMesh) node.material = mode === 'wire' ? model.wire : mode === 'solid' ? model.solid : node.userData.material;
+        if (node.isMesh) {
+            node.material = mode === 'wire' ? model.wire : mode === 'solid' ? model.solid : node.userData.material;
+            node.visible = state.showSkin || !model.hasSkin;
+        }
         if (node.isLight) node.visible = mode === 'lit';
     });
     model.lamp.visible = mode !== 'lit';
+    model.lamp.intensity = mode === 'solid' ? 2.4 : 1.6;
     model.fill.visible = mode === 'lit';
     model.scene.environment = mode === 'lit' ? null : model.environment;
+    model.scene.environmentIntensity = mode === 'solid' ? 0.35 : 1;
+    if (model.skeleton) model.skeleton.visible = state.showSkeleton;
+    model.draw();
+    updateStatus();
+}
+
+// The skeleton of a rigged model can be shown, and its skin (the meshes) hidden.
+function setModelParts(skeleton, skin) {
+    state.showSkeleton = skeleton;
+    state.showSkin = skin;
+    store.set('model.skeleton', skeleton ? '1' : '0');
+    setModelMode(state.modelMode, false);
+}
+
+// Chooses one of the model's animations (they are played one at a time, in a loop).
+function setModelClip(index) {
+    if (!model || !model.clips.length) return;
+    if (model.action) model.action.stop();
+    model.clip = (index + model.clips.length) % model.clips.length;
+    model.action = model.mixer.clipAction(model.clips[model.clip]);
+    model.action.play();
+    model.mixer.setTime(0);
+    model.draw();
+    updateStatus();
+}
+
+function setModelPlaying(playing) {
+    if (!model || !model.mixer) return;
+    model.playing = playing;
     model.draw();
     updateStatus();
 }
@@ -1639,6 +1820,16 @@ function updateStatus() {
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
     $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
+    const rigged = file && state.pane === 'model' && model;
+    $('st-skeleton').hidden = !(rigged && model.skeleton);
+    $('st-skeleton').classList.toggle('on', state.showSkeleton);
+    $('st-skin').hidden = !(rigged && model.hasSkin);
+    $('st-skin').classList.toggle('on', state.showSkin);
+    $('st-play').hidden = !(rigged && model.clips.length);
+    $('st-play').classList.toggle('on', !!(model && model.playing));
+    $('st-play').textContent = model && model.playing ? 'Pause' : 'Play';
+    $('st-clip').hidden = !(rigged && model.clips.length > 1);
+    if (rigged && model.clips.length > 1) $('st-clip').textContent = `${model.clip + 1}/${model.clips.length} ${model.clips[model.clip].name || ''}`.trim();
     for (const button of $('st-model').children) {
         button.hidden = !(model && model.modes.includes(button.dataset.mode));
         button.classList.toggle('on', button.dataset.mode === state.modelMode);
@@ -1683,6 +1874,10 @@ $('st-checker').addEventListener('click', () => setChecker(!state.checker));
 $('st-fit').addEventListener('click', () => setFit(!state.fit));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
+$('st-skeleton').addEventListener('click', () => setModelParts(!state.showSkeleton, state.showSkin));
+$('st-skin').addEventListener('click', () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin));   // without its skin, the skeleton at least
+$('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
+$('st-clip').addEventListener('click', () => setModelClip(model.clip + 1));
 $('st-zoom').addEventListener('click', () => zoomImage(0));
 
 // --- scrolling, searching, copying (Lister commands) -------------------------
@@ -1771,6 +1966,7 @@ window.addEventListener('keydown', e => {
     const done = () => { e.preventDefault(); e.stopPropagation(); };
     if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
     if (state.pane === 'model' && model && key === 'home') return model.controls.reset(), done();   // back to the first view
+    if (state.pane === 'model' && model && model.mixer && key === ' ' && !e.ctrlKey) return setModelPlaying(!model.playing), done();
     const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
     if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
     if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();

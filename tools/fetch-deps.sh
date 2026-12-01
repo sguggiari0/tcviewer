@@ -147,6 +147,13 @@ grep -q "case TypeEnum.Vec3h:$" "$VENDOR/three/jsm/loaders/usd/USDCParser.js"   
 sed -i 's/} else if ( indices \&\& uvs\.length \/ 2 === points\.length \/ 3 ) {/} else if ( indices \&\& uvs.length \/ 2 === points.length \/ 3 \&\& ! ( triPattern \&\& uvs.length \/ 2 === numFaceVertices ) ) {/' \
     "$VENDOR/three/jsm/loaders/usd/USDComposer.js"
 grep -q "! ( triPattern && uvs.length / 2 === numFaceVertices )" "$VENDOR/three/jsm/loaders/usd/USDComposer.js"
+# Patch: the 3D Studio loader takes the points of a mesh to be in scene coordinates and its
+# matrix to say where the object's own axes are. Some exporters (Blender's) write the points
+# relative to the object instead; then every object ended up at the origin. Which it is shows
+# in where the points lie: around the place the matrix names, or around the origin.
+sed -i 's/^\(\s*\)geometry\.applyMatrix4( inverse );$/\1geometry.computeBoundingSphere();\n\1const tcvPlace = new Vector3( values[ 9 ], values[ 10 ], values[ 11 ] ), tcvMiddle = geometry.boundingSphere.center;\n\1if ( tcvMiddle.distanceTo( tcvPlace ) <= tcvMiddle.length() ) geometry.applyMatrix4( inverse );\n\1else matrix.set( values[ 0 ], values[ 3 ], values[ 6 ], values[ 9 ], values[ 1 ], values[ 4 ], values[ 7 ], values[ 10 ], values[ 2 ], values[ 5 ], values[ 8 ], values[ 11 ], 0, 0, 0, 1 );   \/\/ the matrix as it is in the file, like the points/' "$VENDOR/three/jsm/loaders/TDSLoader.js"
+grep -q "tcvPlace" "$VENDOR/three/jsm/loaders/TDSLoader.js"
+grep -q "Vector3," "$VENDOR/three/jsm/loaders/TDSLoader.js" || sed -i '0,/^import {$/s//import {\n\tVector3,/' "$VENDOR/three/jsm/loaders/TDSLoader.js"
 
 # STEP files (CAD): OpenCascade's reader compiled to WebAssembly. Large (7 MB); loaded only for
 # such a file, in a worker.

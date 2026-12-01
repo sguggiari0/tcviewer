@@ -1,4 +1,5 @@
 import {
+	Vector3,
 	AdditiveBlending,
 	BufferGeometry,
 	Color,
@@ -456,7 +457,10 @@ class TDSLoader extends Loader {
 
 				const inverse = new Matrix4();
 				inverse.copy( matrix ).invert();
-				geometry.applyMatrix4( inverse );
+				geometry.computeBoundingSphere();
+				const tcvPlace = new Vector3( values[ 9 ], values[ 10 ], values[ 11 ] ), tcvMiddle = geometry.boundingSphere.center;
+				if ( tcvMiddle.distanceTo( tcvPlace ) <= tcvMiddle.length() ) geometry.applyMatrix4( inverse );
+				else matrix.set( values[ 0 ], values[ 3 ], values[ 6 ], values[ 9 ], values[ 1 ], values[ 4 ], values[ 7 ], values[ 10 ], values[ 2 ], values[ 5 ], values[ 8 ], values[ 11 ], 0, 0, 0, 1 );   // the matrix as it is in the file, like the points
 
 				matrix.decompose( mesh.position, mesh.quaternion, mesh.scale );
 

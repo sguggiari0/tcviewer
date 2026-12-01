@@ -79,15 +79,25 @@ A font is shown by a specimen set in it: its name, family, style, version and gl
 sample lines in rising sizes, the common characters, then every character it has a glyph for,
 and at the end the notices stored in the file (designer, foundry, copyright, licence).
 
-A 3D model is shown on a grid at its base, with the materials and textures it names (taken
-from next to the file). Drag turns it, the right mouse button (or Ctrl / Shift and drag) moves
-it, the wheel zooms, Home brings back the first view. The status bar switches how it is drawn
-(remembered): **Wire** (wireframe), **Solid** (shaded in plain white), **Textured** (its
-materials and textures, lit from the camera and all around) and **Lit** (its materials under
-the lights the file itself contains). Only what a file has is on offer: an STL file has no
-materials, so there is no Textured; most files have no lights, so there is no Lit. The
-status bar also counts objects, triangles, vertices and lights and gives the size in the
-model's units. Models in a text format can also be read as text (**Raw**).
+A 3D model is shown in a grey viewport over a ground grid (fine lines one step apart, stronger
+ones every ten; a step is one unit for a model a few units large, and a suitable power of ten
+otherwise), with the axes at the origin (x red, y green, z blue, one step long) and, in the
+top right corner, how the axes are turned. Materials and textures are those the file names
+(taken from next to it). Drag turns the model, the right mouse button (or Ctrl / Shift and
+drag) moves it, the wheel zooms, Home brings back the first view. The status bar switches
+how it is drawn (remembered): **Wire** (black wireframe), **Solid** (plain grey, lit from
+beside the camera), **Textured** (its materials and textures, lit the same way and softly
+from all around) and **Lit** (its materials under the lights the file itself contains). Only
+what a file has is on offer: an STL file has no materials, so there is no Textured; most
+files have no lights, so there is no Lit.
+
+A model with a skeleton gets **Skeleton** (show the bones) and **Skin** (hide the meshes);
+one with animations gets **Play** (also Space) and, if there are several, a button that
+steps through them. The model is shown the way its file means it: with z up where the file
+or its format says so, mirrored for a left-handed one. The status bar counts objects,
+triangles, vertices, lights, bones and animations, and gives the size, the up axis and the
+unit (where the file or its format states them) and the grid step. Models in a text format
+can also be read as text (**Raw**).
 
 OBJ, STL, PLY, glTF, FBX, Collada, 3MF, 3D Studio, USD (`usd`, `usda`, `usdc`, `usdz`) and
 VRML files are loaded by three.js; X3D and DirectX `x` (text) files by readers of the
@@ -159,7 +169,7 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 | Plus / Minus (image) | Zoom in / out |
 | Arrows, PgUp / PgDn, Home / End | Scroll |
 | Space, Left / Right, Up / Down, M (audio, video) | Play / pause, seek 5 s, volume, mute |
-| Drag, right drag, wheel, Home (3D model) | Turn, move, zoom, back to the first view |
+| Drag, right drag, wheel, Home, Space (3D model) | Turn, move, zoom, back to the first view, play / pause an animation |
 | Ctrl+A, Ctrl+C | Select all, copy |
 | Everything else (N, P, W, 1–8, Esc, Tab, …) | Passed on to Total Commander |
 

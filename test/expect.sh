@@ -46,5 +46,6 @@ expected() {
 make_extras() {   # make_extras <folder>
     mkdir -p "$1"
     cp "$(cygpath -u "$SYSTEMROOT")/notepad.exe" "$1/"
-    (cd test/samples && "$(cygpath -S)/tar.exe" -a -cf "$OLDPWD/$1/samples.7z" *.md *.py && "$(cygpath -S)/tar.exe" -czf "$OLDPWD/$1/samples.tar.gz" *.md *.py)
+    local out; out="$(cygpath -w "$PWD/$1")"   # a Windows path: tar.exe is not an MSYS program
+    (cd test/samples && "$(cygpath -S)/tar.exe" -a -cf "$out\samples.7z" *.md *.py && "$(cygpath -S)/tar.exe" -czf "$out\samples.tar.gz" *.md *.py)
 }
