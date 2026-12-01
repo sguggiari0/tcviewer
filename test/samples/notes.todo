@@ -1,0 +1,5 @@
+Release checklist:
+ ☐ text (txt, md, log, todo)
+ ☐ code (py, lua/luau, js, ps1, h, bat)
+ ✔ data (csv, json) @done
+ ☐ docs (pdf, html)

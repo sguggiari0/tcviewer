@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Preview Test Page</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="hero">
+    <h1>Lister Preview Test</h1>
+    <p>If you can read this rendered, your HTML viewer works.</p>
+  </header>
+  <main>
+    <ul class="cards">
+      <li class="card">Images</li>
+      <li class="card">Code</li>
+      <li class="card">Audio &amp; Video</li>
+    </ul>
+  </main>
+  <script>
+    document.querySelectorAll(".card").forEach((c, i) =>
+      c.addEventListener("click", () => alert(`Card ${i + 1}`)));
+  </script>
+</body>
+</html>

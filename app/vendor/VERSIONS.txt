@@ -1,0 +1,6 @@
+ace-builds 1.45.2 (BSD-3-Clause)
+marked 18.4.0 (MIT)
+dompurify 3.5.0 (MPL-2.0 OR Apache-2.0)
+papaparse 5.7.1 (MIT)
+tabulator-tables 6.7.1 (MIT)
+github-markdown-css 5.9.0 (MIT)

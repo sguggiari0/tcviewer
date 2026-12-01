@@ -1,0 +1,12 @@
+{
+  "name": "tc-preview-samples",
+  "version": "1.0.0",
+  "features": {
+    "syntaxHighlight": true,
+    "lineNumbers": true,
+    "theme": "dark"
+  },
+  "languages": ["python", "luau", "javascript", "typescript", "csharp", "cpp"],
+  "limits": { "maxFileSizeMb": 50, "timeoutMs": 1500 },
+  "nullable": null
+}

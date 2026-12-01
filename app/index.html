@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Viewed files are untrusted: only the app's own scripts may run, whatever a file contains. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'">
+<title>TCViewer</title>
+<link rel="stylesheet" href="vendor/tabulator/tabulator_simple.min.css">
+<link rel="stylesheet" id="markdown-css" href="vendor/github-markdown-css/github-markdown-dark.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="main">
+  <div id="editor" hidden></div>
+  <div id="preview" tabindex="-1" hidden><article id="article" class="markdown-body"></article></div>
+  <div id="table" hidden><div id="grid"></div></div>
+  <div id="message" hidden></div>
+</div>
+<div id="status">
+  <span id="st-info"></span>
+  <span id="st-flash"></span>
+  <span class="grow"></span>
+  <span id="st-view" class="seg" hidden><button id="st-formatted"></button><button id="st-raw">Raw</button></span>
+  <button id="st-wrap" title="Word wrap" hidden>Wrap</button>
+  <span id="st-enc"></span>
+  <span id="st-eol"></span>
+  <span id="st-lang"></span>
+</div>
+<script src="vendor/ace/ace.js"></script>
+<script src="vendor/ace/ext-modelist.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

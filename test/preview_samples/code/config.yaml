@@ -1,0 +1,14 @@
+# Service config - YAML sample
+service:
+  name: inventory-api
+  replicas: 3
+  ports:
+    - 8080
+    - 9090
+  env:
+    LOG_LEVEL: info
+    FEATURE_FLAGS: "fast-preview,dark-mode"
+
+database:
+  host: db.internal
+  pool: { min: 2, max: 10 }

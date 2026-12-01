@@ -1,0 +1,1 @@
+{"name":"tcviewer","version":"0.1.0","private":true,"big":12345678901234567890,"price":1.10,"tags":["viewer","total-commander"],"empty":{},"none":[],"nested":{"enabled":true,"ratio":0.25,"owner":null,"path":"C:\Program Files\totalcmd","quote":"she said \"hi\", then left: {not a brace}"},"items":[{"id":1,"label":"first"},{"id":2,"label":"second","children":[1,2,3]}]}

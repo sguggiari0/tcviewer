@@ -1,0 +1,87 @@
+/* --bg / --fg are taken from the active Ace theme at runtime (see syncTheme in app.js). */
+:root {
+  --bg: #272822;
+  --fg: #f8f8f2;
+  --font-px: 13.33px;
+  --mono: Consolas, "Courier New", monospace;
+  --panel: color-mix(in srgb, var(--fg) 7%, var(--bg));
+  --border: color-mix(in srgb, var(--fg) 16%, var(--bg));
+  --dim: color-mix(in srgb, var(--fg) 55%, var(--bg));
+  --hover: color-mix(in srgb, var(--fg) 12%, var(--bg));
+  --accent: #66d9ef;
+}
+:root:not(.dark) { --accent: #0969da; }
+
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--fg); }
+body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, sans-serif; }
+[hidden] { display: none !important; }
+
+#main { flex: 1; min-height: 0; position: relative; }
+#main > div { position: absolute; inset: 0; }
+#message { display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 14px; }
+
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 22%, transparent); background-clip: content-box; border: 3px solid transparent; border-radius: 6px; }
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--fg) 40%, transparent); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+/* --- status bar ---------------------------------------------------------- */
+#status { flex: none; display: flex; align-items: center; gap: 14px; height: 24px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--border); color: var(--dim); white-space: nowrap; user-select: none; }
+#status .grow { flex: 1; }
+#status span:empty { display: none; }
+#st-flash { color: var(--fg); }
+#status button { font: inherit; color: inherit; background: none; border: 1px solid var(--border); border-radius: 3px; padding: 0 8px; height: 18px; line-height: 16px; cursor: pointer; }
+#status button:hover { background: var(--hover); color: var(--fg); }
+#status button.on { background: var(--hover); color: var(--fg); border-color: var(--dim); }
+#status .seg { display: flex; }
+#status .seg button:first-child { border-radius: 3px 0 0 3px; }
+#status .seg button:last-child { border-radius: 0 3px 3px 0; margin-left: -1px; }
+
+/* --- editor (Ace), Sublime Text look ------------------------------------- */
+.ace_editor .ace_gutter { background: var(--bg); }
+.ace_editor .ace_gutter-cell { padding-left: 14px; padding-right: 12px; }
+.ace_editor .ace_fold-widget { opacity: .7; }
+.ace_editor .ace_cursor-layer { display: none; }   /* a viewer has no caret */
+.ace-monokai .ace_variable.ace_language { color: #fd971f; font-style: italic; }   /* self / this, as in Sublime's Monokai */
+.ace_search { font-family: "Segoe UI", system-ui, sans-serif; }
+
+/* --- Markdown preview ---------------------------------------------------- */
+#preview { overflow: auto; outline: none; }
+#preview .markdown-body { box-sizing: border-box; max-width: 980px; margin: 0 auto; padding: 28px 40px 60px; background: none; color: var(--fg); font-size: calc(var(--font-px) * 1.15); }
+.markdown-body pre, .markdown-body code, .markdown-body tt { background-color: var(--panel); }
+.markdown-body pre code { background: none; }
+.markdown-body pre > div { background: none !important; }
+.markdown-body pre .ace_static_highlight { font: inherit; white-space: pre; }
+.markdown-body table tr, .markdown-body table tr:nth-child(2n) { background-color: transparent; }
+.markdown-body table tr:nth-child(2n) td { background-color: color-mix(in srgb, var(--fg) 4%, transparent); }
+.markdown-body table th, .markdown-body table td, .markdown-body hr, .markdown-body h1, .markdown-body h2, .markdown-body blockquote { border-color: var(--border); }
+.markdown-body hr { background-color: var(--border); }
+.markdown-body img { background-color: transparent; }
+.markdown-body a { cursor: pointer; }
+
+/* --- CSV table (Tabulator) ----------------------------------------------- */
+#table .tabulator { height: 100%; background: var(--bg); border: 0; font: var(--font-px) var(--mono); color: var(--fg); }
+#table .tabulator .tabulator-header { background: var(--panel); color: var(--fg); border-bottom: 1px solid var(--border); font-weight: 600; }
+#table .tabulator .tabulator-header .tabulator-col { background: var(--panel); border-right: 1px solid var(--border); }
+#table .tabulator .tabulator-header .tabulator-col.tabulator-sortable.tabulator-col-sorter-element:hover { background: var(--hover); }
+#table .tabulator .tabulator-header .tabulator-col .tabulator-col-content { padding: 5px 8px; }
+#table .tabulator .tabulator-col .tabulator-arrow { border-bottom-color: var(--dim) !important; border-top-color: var(--dim) !important; }
+#table .tabulator .tabulator-col[aria-sort="ascending"] .tabulator-arrow { border-bottom-color: var(--accent) !important; }
+#table .tabulator .tabulator-col[aria-sort="descending"] .tabulator-arrow { border-top-color: var(--accent) !important; }
+#table .tabulator .tabulator-tableholder, #table .tabulator .tabulator-tableholder .tabulator-table { background: var(--bg); color: var(--fg); }
+#table .tabulator .tabulator-row { background: var(--bg); color: var(--fg); border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); min-height: 0; }
+#table .tabulator .tabulator-row.tabulator-row-even { background: color-mix(in srgb, var(--fg) 3%, var(--bg)); }
+#table .tabulator .tabulator-row.tabulator-selectable:hover { background: var(--hover); cursor: default; }
+#table .tabulator .tabulator-row.tabulator-selected, #table .tabulator .tabulator-row.tabulator-selected:hover { background: color-mix(in srgb, var(--accent) 28%, var(--bg)); }
+#table .tabulator .tabulator-row .tabulator-cell { padding: 3px 8px; border-right: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); user-select: text; }
+#table .tabulator .tabulator-row .tabulator-cell.rownum, #table .tabulator .tabulator-header .tabulator-col.rownum { background: var(--bg); color: var(--dim); border-right: 1px solid var(--border); }
+#table .tabulator .tabulator-row .tabulator-cell.tabulator-frozen.tabulator-frozen-left { border-right: 1px solid var(--border); }
+#table .tabulator .tabulator-placeholder span { color: var(--dim); }
+
+/* --- find box (Ctrl+F in the editor) -------------------------------------- */
+.ace_search { background: var(--panel); border-color: var(--border); color: var(--fg); }
+.ace_search_form, .ace_search_field { background: var(--bg); color: var(--fg); border-color: var(--border); }
+.ace_searchbtn, .ace_button { background: var(--panel); color: var(--fg); border-color: var(--border); }
+.ace_searchbtn:hover, .ace_button:hover { background: var(--hover); }
+.ace_button.checked { border-color: var(--accent); }
+.ace_search_counter { color: var(--dim); }

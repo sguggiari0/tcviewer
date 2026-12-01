@@ -1,0 +1,14 @@
+Plain text sample
+=================
+
+This is a plain UTF-8 text file for testing the Lister text view.
+
+Unicode check (should all render correctly):
+  Italiano:  Perché è già così?  àèéìòù
+  Deutsch:   Größe, Übung, Straße
+  Русский:   Привет, мир!
+  Ελληνικά:  Γειά σου κόσμε
+  日本語:     こんにちは世界
+  Symbols:   © ® ™ € £ ¥ → ← ↑ ↓ ✓ ✗ ★
+
+Long line test: Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.

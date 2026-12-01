@@ -1,0 +1,804 @@
+// TCViewer - a Total Commander lister plugin (WLX).
+//
+// The plugin itself is only a thin host: it creates a child window inside
+// Lister / the Quick View panel, puts a WebView2 into it and tells the web app
+// in app/ which file to show. All rendering (syntax highlighting, Markdown,
+// CSV tables, ...) is done by the web app with off-the-shelf libraries.
+//
+//   https://tcv.example/app/...            -> files of the web app (<plugin dir>\app)
+//   https://tcv.example/file/C:/dir/name   -> the file being viewed (and e.g. images
+//   https://tcv.example/file/UNC/srv/sh/.. -> referenced by a Markdown file)
+//
+// Host -> page: JSON messages (PostWebMessageAsJson). Page -> host: "cmd:arg" strings.
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+
+#include "WebView2.h"
+#include "WebView2Iids.h"
+#include "listplug.h"
+
+using Microsoft::WRL::ComPtr;
+
+#define EXPORT extern "C" __declspec(dllexport)
+
+namespace {
+
+const wchar_t kOrigin[] = L"https://tcv.example/";
+const wchar_t kAppUrl[] = L"https://tcv.example/app/index.html";
+const wchar_t kHostClass[] = L"TCViewerHost";
+
+// Extensions offered to Total Commander by default. TC stores the resulting detect
+// string in wincmd.ini, where it can be edited (Configuration > Plugins > Lister).
+// Most important first: the string is cut off where TC's buffer (2 KB) ends.
+// Not in the list on purpose: HTML and SVG, which are to get rendered views of their own.
+const char* const kExtensions[] = {
+    // text
+    "TXT", "LOG", "TODO", "MD", "MARKDOWN",
+    // scripts and C family
+    "PY", "PYW", "PYI", "LUA", "LUAU", "JS", "MJS", "CJS", "TS", "MTS", "CTS", "JSX", "TSX",
+    "PS1", "PSM1", "PSD1", "BAT", "CMD",
+    "H", "HPP", "HH", "HXX", "C", "CC", "CPP", "CXX", "INL",
+    // data and configuration
+    "CSV", "TSV", "JSON", "JSONC", "JSON5", "JSONL", "NDJSON", "YAML", "YML", "TOML",
+    "XML", "XSD", "XSL", "XSLT", "PLIST", "INI", "CFG", "CONF", "PROPERTIES", "ENV",
+    "EDITORCONFIG", "GITIGNORE", "GITATTRIBUTES",
+    // other widely used languages
+    "CS", "JAVA", "KT", "KTS", "GO", "RS", "SWIFT", "DART", "RB", "PHP", "PL", "PM",
+    "SH", "BASH", "ZSH", "FISH", "SQL", "R", "JL", "SCALA", "GROOVY", "GRADLE", "M", "MM",
+    "CSS", "SCSS", "SASS", "LESS", "VUE", "SVELTE",
+    "GLSL", "VERT", "FRAG", "HLSL", "SHADER", "ASM", "S",
+    "PAS", "VB", "VBS", "FS", "FSX", "HS", "ML", "ERL", "EX", "EXS", "CLJ", "LISP", "SCM", "EL",
+    "ZIG", "NIM", "D", "TCL", "GD", "AHK",
+    // build files, patches, schemas, documentation
+    "CMAKE", "MK", "DOCKERFILE", "DIFF", "PATCH", "PROTO", "GRAPHQL", "GQL", "TF", "HCL",
+    "RST", "ADOC", "TEX", "BIB", "MDX",
+};
+
+// --- small helpers -----------------------------------------------------------
+
+// COM callback object wrapping a lambda; the argument types are taken from I::Invoke.
+template <class I, class Sig = decltype(&I::Invoke)>
+struct Callback;
+template <class I, class... A>
+struct Callback<I, HRESULT (I::*)(A...)> final : I {
+    explicit Callback(std::function<HRESULT(A...)> f) : fn(std::move(f)) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** out) override {
+        if (riid == IID_IUnknown || riid == __uuidof(I)) {
+            *out = this;
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG n = InterlockedDecrement(&refs);
+        if (!n) delete this;
+        return n;
+    }
+    STDMETHODIMP Invoke(A... a) override { return fn(a...); }
+    LONG refs = 0;
+    std::function<HRESULT(A...)> fn;
+};
+template <class I, class F>
+ComPtr<I> MakeCallback(F fn) {
+    return ComPtr<I>(new Callback<I>(std::move(fn)));
+}
+
+std::wstring Format(const wchar_t* fmt, ...) {
+    wchar_t buf[2048];
+    va_list args;
+    va_start(args, fmt);
+    _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
+    va_end(args);
+    buf[ARRAYSIZE(buf) - 1] = 0;
+    return buf;
+}
+
+std::string Utf8(const std::wstring& s) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring Wide(const char* s, UINT codepage) {
+    int n = MultiByteToWideChar(codepage, 0, s, -1, nullptr, 0);
+    std::wstring out(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(codepage, 0, s, -1, out.data(), n);
+    return out;
+}
+
+// JSON string literal (with quotes).
+std::wstring Json(const std::wstring& s) {
+    std::wstring out = L"\"";
+    for (wchar_t c : s) {
+        if (c == L'"' || c == L'\\') {
+            out += L'\\';
+            out += c;
+        } else if (c < 0x20) {
+            out += Format(L"\\u%04x", c);
+        } else {
+            out += c;
+        }
+    }
+    return out + L'"';
+}
+
+// --- global state ------------------------------------------------------------
+
+struct View;
+using ViewPtr = std::shared_ptr<View>;
+
+typedef HRESULT(STDAPICALLTYPE* CreateEnvironmentFn)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
+                                                     ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+typedef HRESULT(STDAPICALLTYPE* GetVersionFn)(PCWSTR, LPWSTR*);
+
+struct Config {
+    std::wstring theme = L"monokai";
+    std::wstring fontFamily = L"Consolas";
+    int fontSize = 10;         // pt
+    ULONGLONG maxBytes = 32ull << 20;
+    bool keepWarm = true;      // keep one WebView2 alive between files for instant previews
+    bool devTools = false;
+    std::wstring logFile;
+};
+
+// Never destroyed: COM objects must not be released while the process is exiting.
+struct Globals {
+    int initState = 0;         // 0 = not tried, 1 = ok, -1 = unavailable
+    DWORD thread = 0;          // the (UI) thread all views live on
+    Config cfg;
+    std::wstring userData;     // WebView2 user data folder
+    CreateEnvironmentFn createEnvironment = nullptr;
+    ComPtr<ICoreWebView2Environment> env;
+    std::map<HWND, ViewPtr> hosts;   // plugin window -> view shown in it
+    ViewPtr spare;             // parked view, ready to be reused by the next plugin window
+    HWND park = nullptr;       // hidden parent for parked views and views under construction
+    COLORREF bg = RGB(0x27, 0x28, 0x22);
+    int loadSeq = 0;
+    ULONGLONG t0 = GetTickCount64();
+};
+HINSTANCE g_inst;
+std::wstring g_dir;            // plugin directory, with trailing backslash
+Globals& G() {
+    static Globals* g = new Globals;
+    return *g;
+}
+
+void Log(const wchar_t* fmt, ...) {
+    if (G().cfg.logFile.empty()) return;
+    wchar_t buf[2048];
+    va_list args;
+    va_start(args, fmt);
+    _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
+    va_end(args);
+    buf[ARRAYSIZE(buf) - 1] = 0;
+    if (FILE* f = _wfopen(G().cfg.logFile.c_str(), L"ab")) {
+        fprintf(f, "%8llu  %s\n", GetTickCount64() - G().t0, Utf8(buf).c_str());
+        fclose(f);
+    }
+}
+
+// One WebView2 (controller + page). It outlives the plugin window it is shown in:
+// when that window closes the view is parked and reused for the next file, which
+// avoids restarting the browser process every time.
+struct View {
+    HWND host = nullptr;       // plugin window currently showing the view, if any
+    ComPtr<ICoreWebView2Environment> env;
+    ComPtr<ICoreWebView2Controller> ctrl;
+    ComPtr<ICoreWebView2> web;
+    bool ready = false;        // the page's script is running and listening
+    bool crashed = false;      // the renderer died while showing `file`
+    bool retried = false;
+    std::wstring file;
+    int flags = 0;
+    int loadId = 0;
+    std::wstring error;        // why there is no WebView2; painted by the host window
+
+    ~View() {
+        if (ctrl) ctrl->Close();
+    }
+};
+
+void PostJson(View& v, const std::wstring& json) {
+    if (v.web && v.ready) v.web->PostWebMessageAsJson(json.c_str());
+}
+
+void SendLoad(View& v) {
+    if (v.file.empty()) return;
+    if (v.crashed) {
+        PostJson(v, L"{\"type\":\"error\",\"text\":\"The viewer crashed while showing this file.\"}");
+        return;
+    }
+    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"wrap\":%ls,\"path\":", v.loadId,
+                       (v.flags & lcp_wraptext) ? L"true" : L"false") + Json(v.file) + L"}");
+}
+
+void SendInit(View& v) {
+    const Config& c = G().cfg;
+    PostJson(v, L"{\"type\":\"init\",\"theme\":" + Json(c.theme) + L",\"fontFamily\":" + Json(c.fontFamily) +
+                    Format(L",\"fontSize\":%d,\"acp\":%u}", c.fontSize, GetACP()));
+}
+
+void Fail(const ViewPtr& v, const wchar_t* what, HRESULT hr) {
+    v->error = Format(L"TCViewer: %ls failed (0x%08X)", what, (unsigned)hr);
+    Log(L"%ls", v->error.c_str());
+    if (v->host) InvalidateRect(v->host, nullptr, TRUE);
+}
+
+// --- serving files to the page -----------------------------------------------
+
+std::wstring PercentDecode(const std::wstring& s) {
+    auto hex = [](wchar_t c) { return c >= L'0' && c <= L'9' ? c - L'0' : (c | 0x20) >= L'a' && (c | 0x20) <= L'f' ? (c | 0x20) - L'a' + 10 : -1; };
+    std::string bytes;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == L'%' && i + 2 < s.size() && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) {
+            bytes += (char)(hex(s[i + 1]) * 16 + hex(s[i + 2]));
+            i += 2;
+        } else {
+            bytes += Utf8(std::wstring(1, s[i]));
+        }
+    }
+    return Wide(bytes.c_str(), CP_UTF8);
+}
+
+// Maps a request URL to a local path ("" if the URL is not one of ours).
+std::wstring UrlToPath(const std::wstring& url) {
+    const size_t origin = ARRAYSIZE(kOrigin) - 1;
+    if (url.compare(0, origin, kOrigin) != 0) return L"";
+    std::wstring p = PercentDecode(url.substr(origin, url.find_first_of(L"?#", origin) - origin));
+    for (wchar_t& c : p)
+        if (c == L'/') c = L'\\';
+    if ((L"\\" + p + L"\\").find(L"\\..\\") != std::wstring::npos) return L"";
+    if (p.compare(0, 4, L"app\\") == 0) return g_dir + p;
+    if (p.compare(0, 5, L"file\\") != 0) return L"";
+    p.erase(0, 5);
+    if (p.compare(0, 4, L"UNC\\") == 0) return L"\\\\" + p.substr(4);
+    if (p.size() > 3 && p[1] == L':' && p[2] == L'\\') return p;
+    return L"";
+}
+
+const wchar_t* MimeType(const std::wstring& path) {
+    static const struct { const wchar_t* ext; const wchar_t* type; } kTypes[] = {
+        {L".html", L"text/html; charset=utf-8"}, {L".js", L"text/javascript; charset=utf-8"},
+        {L".css", L"text/css; charset=utf-8"},   {L".svg", L"image/svg+xml"},
+        {L".png", L"image/png"},   {L".jpg", L"image/jpeg"}, {L".jpeg", L"image/jpeg"},
+        {L".gif", L"image/gif"},   {L".webp", L"image/webp"}, {L".bmp", L"image/bmp"},
+        {L".ico", L"image/x-icon"},
+    };
+    const wchar_t* ext = PathFindExtensionW(path.c_str());
+    for (const auto& t : kTypes)
+        if (!_wcsicmp(ext, t.ext)) return t.type;
+    return L"application/octet-stream";
+}
+
+void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
+    ComPtr<ICoreWebView2WebResourceRequest> request;
+    LPWSTR uri = nullptr;
+    if (!v.env || FAILED(args->get_Request(&request)) || FAILED(request->get_Uri(&uri))) return;
+    std::wstring path = UrlToPath(uri);
+    CoTaskMemFree(uri);
+
+    ComPtr<IStream> body;
+    bool ok = !path.empty() &&
+              SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &body));
+    std::wstring headers = L"Cache-Control: no-store\r\nContent-Type: ";
+    headers += ok ? MimeType(path) : L"text/plain";
+    ComPtr<ICoreWebView2WebResourceResponse> response;
+    if (SUCCEEDED(v.env->CreateWebResourceResponse(body.Get(), ok ? 200 : 404, ok ? L"OK" : L"Not Found",
+                                                   headers.c_str(), &response)))
+        args->put_Response(response.Get());
+}
+
+// --- view lifecycle ----------------------------------------------------------
+
+void CreateWebView(const ViewPtr& v);
+
+void Attach(const ViewPtr& v, HWND host) {
+    v->host = host;
+    if (!v->ctrl) return;
+    RECT rc;
+    GetClientRect(host, &rc);
+    v->ctrl->put_ParentWindow(host);
+    v->ctrl->put_Bounds(rc);
+    v->ctrl->put_IsVisible(TRUE);
+    if (GetFocus() == host) v->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+}
+
+// Called when the view's plugin window goes away: keep one healthy view around
+// for the next file, drop the others (~View closes the WebView2).
+void Park(const ViewPtr& v) {
+    v->host = nullptr;
+    v->file.clear();
+    if (!v->ctrl || v->crashed || !G().cfg.keepWarm || G().spare) return;
+    v->ctrl->put_IsVisible(FALSE);
+    v->ctrl->put_ParentWindow(G().park);
+    PostJson(*v, L"{\"type\":\"clear\"}");
+    G().spare = v;
+}
+
+void SetClipboardText(const std::wstring& text) {
+    if (!OpenClipboard(G().park)) return;
+    EmptyClipboard();
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        memcpy(GlobalLock(mem), text.c_str(), bytes);
+        GlobalUnlock(mem);
+        if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+    }
+    CloseClipboard();
+}
+
+void SetBackground(View& v) {
+    ComPtr<ICoreWebView2Controller2> c2;
+    if (v.ctrl && SUCCEEDED(v.ctrl.As(&c2)))
+        c2->put_DefaultBackgroundColor({255, GetRValue(G().bg), GetGValue(G().bg), GetBValue(G().bg)});
+}
+
+void OnMessage(const ViewPtr& v, const std::wstring& msg) {
+    size_t colon = msg.find(L':');
+    std::wstring cmd = msg.substr(0, colon), arg = colon == std::wstring::npos ? L"" : msg.substr(colon + 1);
+    if (cmd == L"ready") {
+        Log(L"page ready");
+        v->ready = true;
+        SendInit(*v);
+        SendLoad(*v);
+    } else if (cmd == L"key") {
+        // A key the page has no use for: hand it to Total Commander, which subclasses
+        // the plugin window to catch its hotkeys (N, P, 1-8, Esc, F7, Tab, ...).
+        UINT vk = (UINT)_wtoi(arg.c_str());
+        if (v->host && vk > 0 && vk < 256) {
+            LPARAM lp = 1 | ((LPARAM)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16);
+            PostMessageW(v->host, WM_KEYDOWN, vk, lp);
+            PostMessageW(v->host, WM_KEYUP, vk, lp | 0xC0000000);
+        }
+    } else if (cmd == L"percent") {
+        if (v->host)
+            PostMessageW(GetParent(v->host), WM_COMMAND, MAKELONG(_wtoi(arg.c_str()), itm_percent), (LPARAM)v->host);
+    } else if (cmd == L"copy") {
+        SetClipboardText(arg);
+    } else if (cmd == L"open") {
+        // Link clicked in a Markdown preview: web links only, in the default browser.
+        if (!_wcsnicmp(arg.c_str(), L"https://", 8) || !_wcsnicmp(arg.c_str(), L"http://", 7) ||
+            !_wcsnicmp(arg.c_str(), L"mailto:", 7))
+            ShellExecuteW(nullptr, L"open", arg.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (cmd == L"bg") {
+        unsigned rgb = wcstoul(arg.c_str(), nullptr, 16);
+        G().bg = RGB(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        SetBackground(*v);
+    } else if (cmd == L"log") {
+        Log(L"page: %ls", arg.c_str());
+    }
+}
+
+void OnProcessFailed(const ViewPtr& v, COREWEBVIEW2_PROCESS_FAILED_KIND kind) {
+    Log(L"process failed, kind %d", (int)kind);
+    if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+        // Bring the page back, but do not feed it the same file again.
+        v->ready = false;
+        v->crashed = true;
+        v->web->Reload();
+    } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+        // Everything is gone; start over if the view is on screen.
+        v->ready = false;
+        v->ctrl.Reset();
+        v->web.Reset();
+        v->env.Reset();
+        G().env.Reset();
+        if (G().spare == v) G().spare.reset();
+        if (v->host) CreateWebView(v);
+    }
+}
+
+// Reduces the browser's context menu to what makes sense in a viewer.
+void TrimContextMenu(ICoreWebView2ContextMenuRequestedEventArgs* args) {
+    ComPtr<ICoreWebView2ContextMenuItemCollection> items;
+    UINT32 count = 0;
+    if (FAILED(args->get_MenuItems(&items)) || FAILED(items->get_Count(&count))) return;
+    for (UINT32 i = count; i-- > 0;) {
+        ComPtr<ICoreWebView2ContextMenuItem> item;
+        LPWSTR name = nullptr;
+        if (FAILED(items->GetValueAtIndex(i, &item)) || FAILED(item->get_Name(&name))) continue;
+        bool keep = false;
+        for (const wchar_t* k : {L"copy", L"selectAll", L"copyLinkLocation", L"copyImage", L"inspectElement"})
+            keep = keep || !wcscmp(name, k);
+        CoTaskMemFree(name);
+        if (!keep) items->RemoveValueAtIndex(i);
+    }
+}
+
+void OnControllerCreated(const ViewPtr& v, HRESULT hr, ICoreWebView2Controller* ctrl) {
+    if (FAILED(hr) || !ctrl || FAILED(ctrl->get_CoreWebView2(&v->web))) {
+        // A cached environment whose browser process is gone cannot create views: retry once with a new one.
+        G().env.Reset();
+        if (v->retried) return Fail(v, L"Creating the WebView2 control", hr);
+        v->retried = true;
+        return CreateWebView(v);
+    }
+    Log(L"controller created");
+    v->ctrl = ctrl;
+    v->retried = false;
+    v->error.clear();
+    SetBackground(*v);
+
+    ComPtr<ICoreWebView2Settings> settings;
+    if (SUCCEEDED(v->web->get_Settings(&settings))) {
+        settings->put_AreDevToolsEnabled(G().cfg.devTools);
+        settings->put_IsStatusBarEnabled(FALSE);
+        settings->put_IsZoomControlEnabled(FALSE);   // Ctrl+wheel changes the font size instead
+        settings->put_AreHostObjectsAllowed(FALSE);
+        settings->put_IsBuiltInErrorPageEnabled(FALSE);
+        ComPtr<ICoreWebView2Settings6> settings6;
+        if (SUCCEEDED(settings.As(&settings6))) settings6->put_IsSwipeNavigationEnabled(FALSE);
+    }
+
+    std::weak_ptr<View> weak = v;
+    EventRegistrationToken token;
+    v->web->AddWebResourceRequestedFilter((std::wstring(kOrigin) + L"*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    v->web->add_WebResourceRequested(
+        MakeCallback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [weak](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                if (auto v = weak.lock()) Serve(*v, args);
+                return S_OK;
+            }).Get(), &token);
+    v->web->add_WebMessageReceived(
+        MakeCallback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [weak](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                LPWSTR msg = nullptr;
+                auto v = weak.lock();
+                if (v && SUCCEEDED(args->TryGetWebMessageAsString(&msg)) && msg) OnMessage(v, msg);
+                CoTaskMemFree(msg);
+                return S_OK;
+            }).Get(), &token);
+    // The page never navigates: links are opened in the default browser by the page's script.
+    v->web->add_NavigationStarting(
+        MakeCallback<ICoreWebView2NavigationStartingEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                LPWSTR uri = nullptr;
+                if (FAILED(args->get_Uri(&uri)) || !uri || wcscmp(uri, kAppUrl) != 0) args->put_Cancel(TRUE);
+                CoTaskMemFree(uri);
+                return S_OK;
+            }).Get(), &token);
+    v->web->add_NewWindowRequested(
+        MakeCallback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                args->put_Handled(TRUE);
+                return S_OK;
+            }).Get(), &token);
+    v->web->add_ProcessFailed(
+        MakeCallback<ICoreWebView2ProcessFailedEventHandler>(
+            [weak](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                COREWEBVIEW2_PROCESS_FAILED_KIND kind;
+                auto v = weak.lock();
+                if (v && SUCCEEDED(args->get_ProcessFailedKind(&kind))) OnProcessFailed(v, kind);
+                return S_OK;
+            }).Get(), &token);
+    ComPtr<ICoreWebView2_11> web11;
+    if (SUCCEEDED(v->web.As(&web11)))
+        web11->add_ContextMenuRequested(
+            MakeCallback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                [](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                    TrimContextMenu(args);
+                    return S_OK;
+                }).Get(), &token);
+
+    v->web->Navigate(kAppUrl);
+    if (v->host)
+        Attach(v, v->host);
+    else
+        Park(v);   // the plugin window was closed while the WebView2 was starting up
+}
+
+void CreateWebView(const ViewPtr& v) {
+    auto withEnvironment = [v](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+        if (SUCCEEDED(hr) && env) {
+            v->env = env;
+            G().env = env;
+            // Created under the hidden parking window: the plugin window may be gone by the time it is ready.
+            hr = env->CreateCoreWebView2Controller(
+                G().park, MakeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                              [v](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                                  OnControllerCreated(v, hr, ctrl);
+                                  return S_OK;
+                              }).Get());
+        }
+        if (FAILED(hr)) Fail(v, L"Starting WebView2", hr);
+        return S_OK;
+    };
+    if (G().env) {
+        withEnvironment(S_OK, G().env.Get());
+        return;
+    }
+    HRESULT hr = G().createEnvironment(
+        nullptr, G().userData.c_str(), nullptr,
+        MakeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(withEnvironment).Get());
+    if (FAILED(hr)) Fail(v, L"Starting WebView2", hr);
+}
+
+// --- plugin window -----------------------------------------------------------
+
+LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto it = G().hosts.find(hwnd);
+    View* v = it != G().hosts.end() ? it->second.get() : nullptr;
+    switch (msg) {
+    case WM_SIZE:
+        if (v && v->ctrl) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            v->ctrl->put_Bounds(rc);
+        }
+        return 0;
+    case WM_SETFOCUS:
+        if (v && v->ctrl) v->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        // Only visible until the WebView2 covers the window (or if it could not be created).
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH brush = CreateSolidBrush(G().bg);
+        FillRect(dc, &rc, brush);
+        DeleteObject(brush);
+        if (v && !v->error.empty()) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(0x90, 0x90, 0x8A));
+            HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            DrawTextW(dc, v->error.c_str(), -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, old);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DESTROY:
+        // The WebView2 has to leave before its parent window is destroyed.
+        if (v) {
+            ViewPtr view = it->second;
+            G().hosts.erase(it);
+            Park(view);
+        }
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+// --- initialisation ----------------------------------------------------------
+
+void ReadConfig() {
+    Config& c = G().cfg;
+    std::wstring ini = g_dir + L"tcviewer.ini";
+    auto str = [&](const wchar_t* key, const std::wstring& def) {
+        wchar_t buf[MAX_PATH];
+        GetPrivateProfileStringW(L"TCViewer", key, def.c_str(), buf, ARRAYSIZE(buf), ini.c_str());
+        return std::wstring(buf);
+    };
+    auto num = [&](const wchar_t* key, int def) { return (int)GetPrivateProfileIntW(L"TCViewer", key, def, ini.c_str()); };
+    c.theme = str(L"Theme", c.theme);
+    c.fontFamily = str(L"FontFamily", c.fontFamily);
+    c.fontSize = std::clamp(num(L"FontSize", c.fontSize), 6, 72);
+    c.maxBytes = (ULONGLONG)std::max(1, num(L"MaxFileSizeMB", 32)) << 20;
+    c.keepWarm = num(L"KeepWarm", 1) != 0;
+    c.devTools = num(L"DevTools", 0) != 0;
+    c.logFile = str(L"LogFile", L"");
+    wchar_t env[MAX_PATH];
+    if (GetEnvironmentVariableW(L"TCVIEWER_LOG", env, ARRAYSIZE(env))) c.logFile = env;
+}
+
+// One-time setup on the first file. False: WebView2 cannot be used here, let TC show the file itself.
+bool Init() {
+    Globals& g = G();
+    if (g.initState) return g.initState > 0 && g.thread == GetCurrentThreadId();
+    g.initState = -1;
+    g.thread = GetCurrentThreadId();
+    ReadConfig();
+
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);   // WebView2 needs an STA with a message loop
+    if (hr == RPC_E_CHANGED_MODE) return false;
+
+    HMODULE loader = LoadLibraryW((g_dir + L"WebView2Loader.dll").c_str());
+    if (!loader) return false;
+    g.createEnvironment = (CreateEnvironmentFn)(void*)GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions");
+    auto getVersion = (GetVersionFn)(void*)GetProcAddress(loader, "GetAvailableCoreWebView2BrowserVersionString");
+    LPWSTR version = nullptr;
+    if (!g.createEnvironment || !getVersion || FAILED(getVersion(nullptr, &version)) || !version) return false;
+    Log(L"WebView2 runtime %ls", version);
+    CoTaskMemFree(version);
+
+    // The WebView2 profile (cache, remembered view settings). TCVIEWER_DATA keeps test runs out of the real one.
+    wchar_t data[MAX_PATH];
+    PWSTR local = nullptr;
+    if (GetEnvironmentVariableW(L"TCVIEWER_DATA", data, ARRAYSIZE(data))) {
+        g.userData = data;
+    } else {
+        if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) return false;
+        g.userData = std::wstring(local) + L"\\TCViewer\\WebView2";
+        CoTaskMemFree(local);
+    }
+
+    WNDCLASSEXW wc = {sizeof(wc)};
+    wc.lpfnWndProc = HostProc;
+    wc.hInstance = g_inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kHostClass;
+    if (!RegisterClassExW(&wc)) return false;
+    g.park = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, g_inst, nullptr);
+    if (!g.park) return false;
+
+    // WebView2 keeps calling into this module asynchronously: never let it be unloaded.
+    HMODULE pinned;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&Init, &pinned);
+    g.initState = 1;
+    return true;
+}
+
+// Only text of a reasonable size is ours; everything else is left to Total Commander's own viewer.
+bool Acceptable(const wchar_t* path) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size = {};
+    BYTE head[8192];
+    DWORD n = 0;
+    bool ok = GetFileSizeEx(h, &size) && (ULONGLONG)size.QuadPart <= G().cfg.maxBytes &&
+              ReadFile(h, head, sizeof(head), &n, nullptr);
+    CloseHandle(h);
+    if (!ok) return false;
+    bool utf16 = n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
+    return utf16 || !memchr(head, 0, n);
+}
+
+// The page builds URLs from the path, so hand it a plain one (no \\?\ prefix).
+std::wstring PlainPath(const wchar_t* path) {
+    std::wstring p = path;
+    if (p.compare(0, 8, L"\\\\?\\UNC\\") == 0) return L"\\\\" + p.substr(8);
+    if (p.compare(0, 4, L"\\\\?\\") == 0) return p.substr(4);
+    return p;
+}
+
+void ShowFile(View& v, const wchar_t* file, int flags) {
+    v.file = PlainPath(file);
+    v.flags = flags;
+    v.loadId = ++G().loadSeq;
+    v.crashed = false;
+    Log(L"show #%d %ls", v.loadId, v.file.c_str());
+    SendLoad(v);
+}
+
+View* FindView(HWND listWin) {
+    auto it = G().hosts.find(listWin);
+    return it != G().hosts.end() ? it->second.get() : nullptr;
+}
+
+}  // namespace
+
+// --- Total Commander lister plugin interface ---------------------------------
+
+EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
+    if (!Init() || !Acceptable(file)) return nullptr;
+    RECT rc;
+    GetClientRect(parent, &rc);
+    HWND hwnd = CreateWindowExW(0, kHostClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, rc.right, rc.bottom,
+                                parent, nullptr, g_inst, nullptr);
+    if (!hwnd) return nullptr;
+
+    ViewPtr v = std::move(G().spare);
+    G().spare.reset();
+    bool reused = v != nullptr;
+    if (!v) v = std::make_shared<View>();
+    G().hosts[hwnd] = v;
+    Attach(v, hwnd);
+    ShowFile(*v, file, flags);
+    if (!reused) CreateWebView(v);
+    return hwnd;
+}
+
+EXPORT HWND __stdcall ListLoad(HWND parent, char* file, int flags) {
+    return ListLoadW(parent, Wide(file, CP_ACP).data(), flags);
+}
+
+EXPORT int __stdcall ListLoadNextW(HWND, HWND listWin, WCHAR* file, int flags) {
+    View* v = FindView(listWin);
+    if (!v || !Acceptable(file)) return LISTPLUGIN_ERROR;
+    ShowFile(*v, file, flags);
+    return LISTPLUGIN_OK;
+}
+
+EXPORT int __stdcall ListLoadNext(HWND parent, HWND listWin, char* file, int flags) {
+    return ListLoadNextW(parent, listWin, Wide(file, CP_ACP).data(), flags);
+}
+
+EXPORT void __stdcall ListCloseWindow(HWND listWin) {
+    DestroyWindow(listWin);   // HostProc parks or closes the view on WM_DESTROY
+}
+
+EXPORT void __stdcall ListGetDetectString(char* detectString, int maxlen) {
+    std::string s = "FORCE";
+    for (const char* ext : kExtensions) {
+        std::string term = std::string(" | EXT=\"") + ext + "\"";
+        if ((int)(s.size() + term.size()) >= maxlen) break;   // never hand TC half a term
+        s += term;
+    }
+    lstrcpynA(detectString, s.c_str(), maxlen);
+}
+
+EXPORT int __stdcall ListSearchTextW(HWND listWin, WCHAR* text, int params) {
+    View* v = FindView(listWin);
+    if (!v) return LISTPLUGIN_ERROR;
+    auto flag = [&](int f) { return (params & f) ? L"true" : L"false"; };
+    // The page reports "not found" itself, so the search always counts as handled.
+    PostJson(*v, L"{\"type\":\"search\",\"text\":" + Json(text) +
+                     Format(L",\"first\":%ls,\"matchCase\":%ls,\"wholeWords\":%ls,\"backwards\":%ls}",
+                            flag(lcs_findfirst), flag(lcs_matchcase), flag(lcs_wholewords), flag(lcs_backwards)));
+    return LISTPLUGIN_OK;
+}
+
+EXPORT int __stdcall ListSearchText(HWND listWin, char* text, int params) {
+    return ListSearchTextW(listWin, Wide(text, CP_ACP).data(), params);
+}
+
+EXPORT int __stdcall ListSendCommand(HWND listWin, int command, int parameter) {
+    View* v = FindView(listWin);
+    if (!v) return LISTPLUGIN_ERROR;
+    switch (command) {
+    case lc_copy:
+        PostJson(*v, L"{\"type\":\"copy\"}");
+        break;
+    case lc_selectall:
+        PostJson(*v, L"{\"type\":\"selectAll\"}");
+        break;
+    case lc_setpercent:
+        PostJson(*v, Format(L"{\"type\":\"percent\",\"value\":%d}", parameter));
+        break;
+    case lc_newparams:
+        v->flags = parameter;
+        PostJson(*v, Format(L"{\"type\":\"params\",\"wrap\":%ls}", (parameter & lcp_wraptext) ? L"true" : L"false"));
+        break;
+    default:
+        return LISTPLUGIN_ERROR;
+    }
+    return LISTPLUGIN_OK;
+}
+
+EXPORT void __stdcall ListSetDefaultParams(ListDefaultParamStruct*) {}
+
+// Not part of the lister interface: lets the test harness run script in the page.
+EXPORT int __stdcall TcvDebugEval(HWND listWin, const wchar_t* script, void(__stdcall* done)(const wchar_t* json)) {
+    View* v = FindView(listWin);
+    if (!v || !v->web) return LISTPLUGIN_ERROR;
+    if (!wcsncmp(script, L"cdp:", 4))   // a DevTools protocol method, e.g. cdp:Page.crash to test crash recovery
+        return SUCCEEDED(v->web->CallDevToolsProtocolMethod(script + 4, L"{}", nullptr)) ? LISTPLUGIN_OK : LISTPLUGIN_ERROR;
+    HRESULT hr = v->web->ExecuteScript(
+        script, MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler>([done](HRESULT hr, LPCWSTR json) -> HRESULT {
+                    done(SUCCEEDED(hr) ? json : nullptr);
+                    return S_OK;
+                }).Get());
+    return SUCCEEDED(hr) ? LISTPLUGIN_OK : LISTPLUGIN_ERROR;
+}
+
+extern "C" BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_inst = inst;
+        wchar_t path[MAX_PATH];
+        GetModuleFileNameW(inst, path, ARRAYSIZE(path));
+        *PathFindFileNameW(path) = 0;
+        g_dir = path;
+        DisableThreadLibraryCalls(inst);
+    }
+    return TRUE;
+}

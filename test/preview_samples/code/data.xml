@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Inventory export - XML sample -->
+<inventory player="Builderman" updated="2026-12-01T10:00:00Z">
+  <item id="1" rarity="epic">
+    <name>Sword of Testing</name>
+    <qty>1</qty>
+  </item>
+  <item id="2" rarity="common">
+    <name>Health Potion</name>
+    <qty>5</qty>
+  </item>
+</inventory>

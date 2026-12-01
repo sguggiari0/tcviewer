@@ -1,0 +1,6 @@
+[plugininstall]
+description=TCViewer - Sublime-style viewer for text, code, Markdown, CSV and JSON (64-bit)
+type=wlx
+file=tcviewer.wlx64
+defaultdir=TCViewer
+version=0.1

@@ -1,0 +1,10 @@
+# App settings - TOML sample
+title = "Preview Samples"
+
+[owner]
+name = "Simone"
+
+[viewer]
+wrap = false
+tab_width = 4
+extensions = ["py", "lua", "js", "ts"]
