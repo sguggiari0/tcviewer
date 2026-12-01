@@ -71,6 +71,7 @@ const state = {
     modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
     showGuides: true,   // the grid and the axes of the 3D view
+    binaryAll: false,   // the dump of a binary file goes over all of it, not just its first 16 KB
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -220,7 +221,8 @@ function applyFont() {
     editor.setOptions({ fontFamily: family, fontSize: fontPx() + 'px' });
     document.documentElement.style.setProperty('--font-px', fontPx() + 'px');
     document.documentElement.style.setProperty('--mono', family);
-    if (table && state.loadedId) render();   // the table's column widths depend on the font
+    // The table's column widths depend on the font: it is laid out again (a spreadsheet stays on its sheet).
+    if (table && state.loadedId) state.sheets ? showSheet().then(updateStatus) : render();
 }
 
 function zoom(step) {
@@ -283,7 +285,8 @@ async function showMarkdown() {
         });
     }
     // Scripts and event handlers in the file are removed here (and could not run anyway, see the CSP).
-    const html = DOMPurify.sanitize(marked.parse(state.text, { gfm: true }), { FORBID_TAGS: ['style', 'form'], SANITIZE_NAMED_PROPS: true });
+    // No styles either: with them a file could lay something of its own over the whole view.
+    const html = DOMPurify.sanitize(marked.parse(state.text, { gfm: true }), { FORBID_TAGS: ['style', 'form'], FORBID_ATTR: ['style'], SANITIZE_NAMED_PROPS: true });
     const article = $('article');
     article.innerHTML = html;
     const seen = {};
@@ -783,8 +786,9 @@ async function showMedia() {
         element.addEventListener('error', () => reject(new Error('the browser engine cannot play this file')), { once: true });
     });
     element.src = streamUrl(state.path);
-    const [details] = await Promise.all([mediaDetails(), ready]);
-    if (turn !== renders) return;
+    const release = () => { element.removeAttribute('src'); element.load(); };
+    const [details] = await Promise.all([mediaDetails(), ready]).catch(e => { release(); throw e; });
+    if (turn !== renders) return release();
 
     $('media').className = video ? 'video' : 'audio';
     $('md-note').hidden = true;
@@ -892,30 +896,31 @@ const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.30
 const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
-let modelView = null;    // the view chosen by hand on the last model, for the next: { direction, distance, offset }
+let modelView = null;    // the view chosen by hand on the last model, for the next: { position, target, radius }
 
 function closeModel() {
     if (stepWorker) stepWorker.terminate();
     stepWorker = null;
-    if (!model) return;
-    model.playing = false;
-    modelView = model.view() || modelView;
-    model.observer.disconnect();
-    model.controls.dispose();
-    if (model.environment) model.environment.dispose();
-    const materials = new Set([model.wire, model.solid]);
-    for (const scene of [model.scene, model.compass]) scene.traverse(node => {
-        if (node.geometry) node.geometry.dispose();
+    const closing = model;
+    model = null;   // first: whatever goes wrong below, the view is closed
+    if (!closing) return;
+    modelView = closing.view() || modelView;
+    closing.observer.disconnect();
+    closing.controls.dispose();
+    if (closing.environment) closing.environment.dispose();
+    const materials = new Set([closing.wire, closing.solid]);
+    for (const scene of [closing.scene, closing.compass]) scene.traverse(node => {
+        if (node.geometry && node.geometry.dispose) node.geometry.dispose();
         for (const material of [].concat(node.material || [], node.userData.material || [])) materials.add(material);
     });
     for (const material of materials) {
+        if (!material || typeof material.dispose !== 'function') continue;
         for (const value of Object.values(material)) if (value && value.isTexture) value.dispose();
         material.dispose();
     }
-    model.renderer.dispose();
-    model.renderer.forceContextLoss();
-    model.renderer.domElement.remove();
-    model = null;
+    closing.renderer.dispose();
+    closing.renderer.forceContextLoss();
+    closing.renderer.domElement.remove();
 }
 
 // A STEP file is turned into triangles by OpenCascade (WebAssembly), in a worker. It hands
@@ -923,6 +928,7 @@ function closeModel() {
 // their triangles wound the way their normals point.
 function readStep(THREE, merge, buffer) {
     return new Promise((resolve, reject) => {
+        if (stepWorker) stepWorker.terminate();   // one at a time: the file before is of no interest any more
         const worker = stepWorker = new Worker('step-worker.js');
         worker.onerror = () => reject(new Error('cannot read the STEP file'));
         worker.onmessage = e => {
@@ -1003,7 +1009,9 @@ function modelConvention(ext, object, text, bytes) {
 // Loads a model file: { THREE, addon, object, manager, hasMaterials, clips, convention, text }.
 // Files it refers to (materials, textures, buffers) are taken from where the model says they
 // are, relative to its folder. `stamp` makes the address unique, so that nothing stale is used.
-async function loadModel(path, ext, stamp) {
+// `current` says whether the model is still wanted: reading stops where it is not.
+async function loadModel(path, ext, stamp, current = () => true) {
+    const wanted = () => { if (!current()) throw new Error('another file was chosen meanwhile'); };
     const THREE = await import('./vendor/three/three.module.js');
     const addon = async name => import(`./vendor/three/jsm/${name}.js`);
     const url = fileUrl(path) + '?' + stamp, folder = url.slice(0, url.lastIndexOf('/') + 1);
@@ -1023,6 +1031,7 @@ async function loadModel(path, ext, stamp) {
     let object, hasMaterials = true, clips = [], bytes = null, text = '';
     // The text of a model in a text format: it also says how the coordinates are meant.
     if (MODEL_TEXT.test(ext) && ext !== 'step' && ext !== 'stp') text = decode(await bytesOf()).text;
+    wanted();
     if (ext === 'obj') {
         const objLoader = await loader();
         const library = /^mtllib[ \t]+(.+?)\s*$/m.exec(text);   // the material library, if it names one
@@ -1045,6 +1054,7 @@ async function loadModel(path, ext, stamp) {
         object = await readStep(THREE, mergeGeometries, await bytesOf());
     } else if (ext === 'fbx') {
         bytes = new Uint8Array(await bytesOf());   // read here, to look up its settings as well
+        wanted();
         object = (await loader()).parse(bytes.buffer, folder);
         clips = object.animations || [];
     } else {
@@ -1062,6 +1072,7 @@ async function loadModel(path, ext, stamp) {
     object.traverse(node => {
         if (node.isLight) counts.lights++;
         if (node.isBone) counts.bones++;
+        node.userData.shown = node.visible;   // what the file hides stays hidden
         if (!node.geometry || !node.geometry.attributes.position) return;   // lights and cameras do not count for the box
         box.expandByObject(node);
         counts.meshes++;
@@ -1092,7 +1103,7 @@ const modelSolid = THREE => new THREE.MeshStandardMaterial({ color: 0xcccccc, ro
 async function modelThumbnail(path, ext, width, height) {
     const { THREE, object, box } = await loadModel(path, ext, 'thumb' + Date.now());
     const center = box.getCenter(new THREE.Vector3()), radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-6);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });   // nothing behind the model
     try {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, width / height, radius / 100, radius * 100), solid = modelSolid(THREE);
         solid.side = THREE.DoubleSide;
@@ -1101,7 +1112,6 @@ async function modelThumbnail(path, ext, width, height) {
         lamp.position.set(0.25, 0.35, 1);
         camera.add(lamp);
         scene.add(object, camera, new THREE.AmbientLight(0xffffff, 0.5));
-        scene.background = new THREE.Color(0x3d3d3d);
         frameModel(THREE, camera, center, radius * 0.74);   // a sphere is a generous measure: closer fills the picture better
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
@@ -1120,7 +1130,7 @@ async function modelThumbnail(path, ext, width, height) {
 // models looked at next.
 async function showModel() {
     const turn = renders, ext = state.ext;
-    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box } = await loadModel(state.path, ext, state.id);
+    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box } = await loadModel(state.path, ext, state.id, () => turn === renders);
     const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
     if (turn !== renders) return;
     // The directions of the file's x, y and z axes on screen.
@@ -1222,10 +1232,12 @@ async function showModel() {
             frameModel(THREE, camera, center, radius);
             controls.update();
             controls.saveState();   // what Home goes back to
-            // A view chosen by hand on the model before: the same direction and closeness here.
+            // A view chosen by hand on the model before: the very same here. Only for a model of
+            // another order of size (the same scene in centimetres, say) it is scaled to fit.
             if (modelView) {
-                controls.target.copy(center).addScaledVector(new THREE.Vector3(...modelView.offset), radius);
-                camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...modelView.direction), modelView.distance * radius);
+                const ratio = radius / modelView.radius, scale = ratio > 0.5 && ratio < 2 ? 1 : ratio;
+                controls.target.fromArray(modelView.target).multiplyScalar(scale);
+                camera.position.fromArray(modelView.position).multiplyScalar(scale);
                 controls.update();
                 moved = true;
             }
@@ -1236,11 +1248,8 @@ async function showModel() {
     observer.observe($('model'));
     controls.addEventListener('change', draw);
     controls.addEventListener('start', () => { moved = true; });
-    // The view as it was left, in measures of the model: for the next one (see closeModel).
-    const view = () => {
-        const away = camera.position.clone().sub(controls.target), distance = away.length();
-        return moved && distance > 0 ? { direction: away.divideScalar(distance).toArray(), distance: distance / radius, offset: controls.target.clone().sub(center).divideScalar(radius).toArray() } : null;
-    };
+    // The view as it was left, for the next model (see closeModel).
+    const view = () => moved ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
     manager.onLoad = draw;
     for (const delay of [200, 800, 2500]) setTimeout(draw, delay);   // textures decoded after the model was handed over
     // The skeleton, as lines from joint to joint (drawn over everything).
@@ -1279,9 +1288,9 @@ function setModelMode(wanted, remember = true) {
     model.root.traverse(node => {
         if (node.isMesh) {
             node.material = mode === 'wire' ? model.wire : mode === 'solid' ? model.solid : node.userData.material;
-            node.visible = state.showSkin || !model.hasSkin;
+            node.visible = node.userData.shown !== false && (state.showSkin || !model.hasSkin);
         }
-        if (node.isLight) node.visible = mode === 'lit';
+        if (node.isLight) node.visible = mode === 'lit' && node.userData.shown !== false;
     });
     model.lamp.visible = mode !== 'lit';
     model.lamp.intensity = mode === 'solid' ? 2.4 : 1.6;
@@ -1405,6 +1414,7 @@ function parseListing(text) {
 async function showArchive() {
     const turn = renders;
     await loadScript('vendor/tabulator/tabulator.min.js');
+    if (turn !== renders) return;
     const response = await fetch('/archive/' + fileUrl(state.path).slice('/file/'.length) + '?' + state.id);
     if (!response.ok) throw new Error('cannot read the archive');
     const listing = await response.json();
@@ -1504,20 +1514,65 @@ function identify(bytes, ext) {
     return found ? found[1] : EXTENSION_KINDS[ext] || (ext ? `${ext.toUpperCase()} file` : 'Binary file');
 }
 
-// The bytes as a dump: offset, sixteen bytes in hexadecimal, and the same as characters.
-function hexDump(bytes) {
-    const lines = [], hex = n => n.toString(16).padStart(2, '0');
-    for (let at = 0; at < bytes.length; at += 16) {
-        const row = bytes.subarray(at, at + 16);
-        const left = [...row.subarray(0, 8)].map(hex).join(' '), right = [...row.subarray(8)].map(hex).join(' ');
-        const text = [...row].map(b => b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.').join('');
-        lines.push(`${at.toString(16).padStart(8, '0')}  ${left.padEnd(23)}  ${right.padEnd(23)}  ${text}`);
+// The dump of a file: offset, sixteen bytes in hexadecimal, and the same as characters, one
+// row per sixteen bytes. Only the rows in view exist: the bytes for them are fetched as they
+// are scrolled to (/range/), so the whole of a file of any size can be gone through.
+const HEX_PIECE = 65536;         // bytes fetched at a time
+const HEX_MAX_HEIGHT = 16e6;     // px: taller elements are not laid out reliably; beyond, scrolling skips rows
+let hex = null;                  // the dump on screen: { limit, rows, rowHeight, height, pieces, mark, local }
+
+function closeBinary() {
+    hex = null;
+    $('binary').replaceChildren();
+    $('st-find').hidden = true;
+}
+
+// Draws the rows that are in view (and asks for the bytes it lacks, to draw again when they come).
+function drawHex() {
+    const box = $('binary'), view = box.querySelector('.bn-view'), rowsEl = box.querySelector('.bn-hex');
+    if (!hex || !view) return;
+    const scrolled = Math.max(0, Math.min(hex.height, box.scrollTop - view.offsetTop));
+    const scaled = hex.height < hex.rows * hex.rowHeight;
+    const first = Math.min(Math.max(0, hex.rows - 1), Math.floor(scrolled / hex.height * hex.rows));
+    const count = Math.min(hex.rows - first, Math.ceil(box.clientHeight / hex.rowHeight) + 2);
+    rowsEl.style.top = (scaled ? Math.min(scrolled, hex.height - hex.rowHeight) : first * hex.rowHeight) + 'px';
+    const two = n => n.toString(16).padStart(2, '0'), lines = [];
+    const marked = at => hex.mark && at >= hex.mark.offset && at < hex.mark.offset + hex.mark.length;
+    for (let row = first; row < first + count; row++) {
+        const at = row * 16, piece = hex.pieces.get(Math.floor(at / HEX_PIECE));
+        if (!piece) {
+            fetchHex(Math.floor(at / HEX_PIECE));
+            lines.push(at.toString(16).padStart(8, '0'));
+            continue;
+        }
+        let left = '', text = '';
+        for (let i = 0; i < 16; i++) {
+            const offset = at + i, byte = offset < hex.limit ? piece[offset % HEX_PIECE] : undefined;
+            const gap = i === 8 ? '  ' : i ? ' ' : '';
+            if (byte === undefined) { left += gap + '  '; continue; }
+            const char = byte >= 0x20 && byte < 0x7f ? escapeHtml(String.fromCharCode(byte)) : '.';
+            left += gap + (marked(offset) ? `<mark>${two(byte)}</mark>` : two(byte));
+            text += marked(offset) ? `<mark>${char}</mark>` : char;
+        }
+        lines.push(`${at.toString(16).padStart(8, '0')}  ${left}  ${text}`);
     }
-    return lines.join('\n');
+    rowsEl.innerHTML = lines.join('\n');   // hexadecimal digits and escaped characters only
+}
+
+async function fetchHex(index) {
+    const dump = hex;
+    if (!dump || dump.pieces.has(index) || dump.asked.has(index)) return;
+    dump.asked.add(index);
+    const response = await fetch(`/range/${dump.local}&o=${index * HEX_PIECE}&n=${HEX_PIECE}`).catch(() => null);
+    if (hex !== dump) return;
+    dump.pieces.set(index, response && response.ok ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0));
+    if (dump.pieces.size > 64) dump.pieces.delete(dump.pieces.keys().next().value), dump.asked.clear();   // the oldest goes
+    if (hex === dump) drawHex();
 }
 
 // A file that is not text and of no kind there is a view for is not turned into text (which
-// would be a blob of rubbish): it is shown by what can be said about it, and how it begins.
+// would be a blob of rubbish): it is shown by what can be said about it, and as a dump of its
+// bytes, the first 16 KB or (switched in the status bar) all of them.
 async function showBinary() {
     const turn = renders, local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
     const [head, details] = await Promise.all([
@@ -1528,22 +1583,83 @@ async function showBinary() {
     const bytes = new Uint8Array(head), kind = identify(bytes, state.ext);
     const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
     const attributes = ATTRIBUTES.filter(([bit]) => details.attributes & bit).map(([, name]) => name);
-    const zeros = bytes.length ? Math.round(bytes.reduce((n, b) => n + (b === 0), 0) / bytes.length * 100) : 0;
     const strings = (String.fromCharCode(...bytes.subarray(0, 8192)).match(/[\x20-\x7e]{6,}/g) || []).slice(0, 12).map(s => s.length > 60 ? s.slice(0, 60) + '…' : s);
-    $('binary').replaceChildren(
-        make('div', 'bn-name', state.name), make('div', 'bn-path', state.path),
-        factList('bn-facts', [
-            ['Kind', kind], ['Size', formatSize(state.size) + (state.size >= 1024 ? ` (${state.size.toLocaleString('en-US')} bytes)` : '')],
-            ['Modified', formatDate(details.modified)], ['Created', formatDate(details.created)], ['Attributes', attributes.join(', ')],
-            ['Readable text', strings.join('  ·  ')],
-        ]),
-        make('div', 'bn-heading', bytes.length < state.size ? `The first ${formatSize(bytes.length)} of the file (${zeros} % zero bytes)` : `The whole file (${zeros} % zero bytes)`),
-        make('pre', 'bn-hex', hexDump(bytes)));
+    // The same lines for every file, filled or not, so that nothing jumps from one file to the next.
+    const facts = make('dl', 'bn-facts');
+    for (const [label, value] of [['Kind', kind], ['Size', formatSize(state.size) + (state.size >= 1024 ? ` (${state.size.toLocaleString('en-US')} bytes)` : '')],
+        ['Modified', formatDate(details.modified)], ['Created', formatDate(details.created)], ['Attributes', attributes.join(', ')], ['Readable text', strings.join('  ·  ')]])
+        facts.append(make('dt', '', label), make('dd', label === 'Readable text' ? 'bn-strings' : '', value || '–'));
+    state.binaryAll = store.get('binary.all') === '1';
+    const limit = state.binaryAll ? state.size : Math.min(state.size, 16384), rows = Math.ceil(limit / 16);
+    const view = make('div', 'bn-view'), rowsEl = make('pre', 'bn-hex', '00000000');
+    view.append(rowsEl);
+    closeBinary();
+    $('binary').replaceChildren(make('div', 'bn-name', state.name), make('div', 'bn-path', state.path), facts,
+        make('div', 'bn-heading', limit < state.size ? `The first ${formatSize(limit)} of the file` : 'The whole file'), view);
     state.binaryKind = kind;
     state.info = '';
     show('binary');
+    const rowHeight = rowsEl.getBoundingClientRect().height || 18;
+    hex = { limit, rows, rowHeight, height: Math.max(rowHeight, Math.min(rows * rowHeight, HEX_MAX_HEIGHT)), pieces: new Map(), asked: new Set(), mark: null, local };
+    if (bytes.length >= Math.min(limit, HEX_PIECE) || bytes.length === state.size) hex.pieces.set(0, bytes);   // what is there already
+    view.style.height = hex.height + 'px';
     $('binary').scrollTop = 0;
+    drawHex();
 }
+$('binary').addEventListener('scroll', drawHex);
+window.addEventListener('resize', () => state.pane === 'binary' && drawHex());
+
+function setBinaryAll(all) {
+    if (state.pane !== 'binary' || all === state.binaryAll) return;
+    store.set('binary.all', all ? '1' : '0');
+    render();
+}
+
+// Looks for text in the bytes of the file, in the part that is shown: as the characters
+// themselves (in UTF-8 and, as Windows programs store text, UTF-16), and, if it is written as
+// hexadecimal bytes ("4d 5a 90"), as those bytes. What is found is marked in both columns of
+// the dump, wherever in a row it begins and ends.
+async function findInBinary(text, { first = false, backwards = false, matchCase = false } = {}) {
+    const dump = hex;
+    if (!dump || !text) return;
+    const toHex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    const utf8 = new TextEncoder().encode(text), utf16 = new Uint8Array(text.length * 2);
+    for (let i = 0; i < text.length; i++) { utf16[i * 2] = text.charCodeAt(i) & 255; utf16[i * 2 + 1] = text.charCodeAt(i) >> 8; }
+    const patterns = [{ bytes: utf8, fold: !matchCase }, { bytes: utf16, fold: !matchCase }];
+    if (/^\s*(?:0x)?[0-9a-f]{2}(?:[\s,]*(?:0x)?[0-9a-f]{2})+\s*$/i.test(text)) {
+        const digits = text.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '');
+        patterns.push({ bytes: Uint8Array.from(digits.match(/../g), pair => parseInt(pair, 16)), fold: false });
+    }
+    const look = async from => {
+        const found = await Promise.all(patterns.map(async pattern => {
+            const query = `&o=${from}&end=${dump.limit}&b=${toHex(pattern.bytes)}${pattern.fold ? '&i=1' : ''}${backwards ? '&back=1' : ''}`;
+            const result = await fetch('/find/' + dump.local + query).then(response => response.ok ? response.json() : null).catch(() => null);
+            return result && result.offset >= 0 ? { offset: result.offset, length: pattern.bytes.length } : null;
+        }));
+        return found.filter(Boolean).sort((a, b) => backwards ? b.offset - a.offset : a.offset - b.offset)[0] || null;
+    };
+    const begin = backwards ? dump.limit : 0;
+    const from = first || !dump.mark ? begin : backwards ? dump.mark.offset : dump.mark.offset + 1;
+    let hit = await look(from), wrapped = false;
+    if (!hit && from !== begin) { hit = await look(begin); wrapped = !!hit; }   // on from the other end
+    if (hex !== dump) return;
+    flash(hit ? (wrapped ? (backwards ? 'Continued from the end' : 'Continued from the start') : '') : `Not found: ${text}`);
+    if (!hit) return;
+    dump.mark = hit;
+    const box = $('binary'), view = box.querySelector('.bn-view');
+    const top = view.offsetTop + Math.floor(hit.offset / 16) / dump.rows * dump.height;
+    if (top < box.scrollTop || top > box.scrollTop + box.clientHeight - 3 * dump.rowHeight) box.scrollTop = Math.max(0, top - box.clientHeight / 3);
+    drawHex();
+}
+
+// The find box of the dump (Ctrl+F): Enter looks for the next, Shift+Enter for the one before.
+$('st-find').addEventListener('keydown', e => {
+    if (e.key === 'Enter') findInBinary(e.target.value, { backwards: e.shiftKey });
+    else if (e.key === 'Escape') { e.target.hidden = true; $('binary').focus({ preventScroll: true }); }
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+});
 
 // --- thumbnails (for Total Commander's thumbnail view) --------------------------
 
@@ -1589,14 +1705,16 @@ function closeOffice() {
 // Word, OpenDocument, PowerPoint and RTF files are shown as pages built from their text,
 // formatting, tables and pictures; spreadsheets as tables, one per sheet (see office.js).
 async function showOffice() {
-    const turn = renders, urls = [];
+    const turn = renders, urls = [], path = state.path, ext = state.ext, id = state.id;
     await loadScript('office.js');
-    const response = await fetch(fileUrl(state.path) + '?' + state.id, { cache: 'no-store' });
+    const response = await fetch(fileUrl(path) + '?' + id, { cache: 'no-store' });
     if (!response.ok) throw new Error('cannot read the file');
     const release = () => urls.forEach(url => URL.revokeObjectURL(url));
-    const result = await tcvOffice.read(state.ext, await response.arrayBuffer(), urls, loadScript).catch(e => { release(); throw e; });
-    if (result.fallback) post('log:' + state.name + ': shown by the built-in reader, the library failed: ' + result.fallback);
+    const data = await response.arrayBuffer();
+    if (turn !== renders) return;
+    const result = await tcvOffice.read(ext, data, urls, loadScript).catch(e => { release(); throw e; });
     if (turn !== renders) return release();
+    if (result.fallback) post('log:' + state.name + ': shown by the built-in reader, the library failed: ' + result.fallback);
     if (result.sheets) {
         state.sheets = result.sheets;
         state.sheet = 0;
@@ -1656,11 +1774,11 @@ function fontCharacters(cmap) {
     }
     const codes = [];
     const add = (first, last) => {
-        for (let code = first; code <= last && codes.length < 200000; code++)
+        for (let code = first, end = Math.min(last, 0x10FFFF); code <= end && codes.length < 200000; code++)
             if (code >= 0x20 && !(code >= 0x7F && code < 0xA0) && !(code >= 0xD800 && code < 0xE000) && code < 0x110000 && code !== 0xFFFF) codes.push(code);
     };
     if (best && best.format === 12) {
-        for (let i = 0, n = cmap.getUint32(best.offset + 12); i < n; i++) add(cmap.getUint32(best.offset + 16 + i * 12), cmap.getUint32(best.offset + 20 + i * 12));
+        for (let i = 0, n = cmap.getUint32(best.offset + 12); i < n && codes.length < 200000; i++) add(cmap.getUint32(best.offset + 16 + i * 12), cmap.getUint32(best.offset + 20 + i * 12));
     } else if (best) {
         const segments = cmap.getUint16(best.offset + 6) / 2, ends = best.offset + 14, starts = ends + segments * 2 + 2;
         for (let i = 0; i < segments; i++) add(cmap.getUint16(starts + i * 2), cmap.getUint16(ends + i * 2));
@@ -1685,6 +1803,7 @@ async function fontDetails(buffer) {
             const offset = view.getUint32(at + (woff ? 4 : 8)), length = view.getUint32(at + (woff ? 8 : 12));
             const data = new Uint8Array(buffer, offset, length);
             if (!woff || length === view.getUint32(at + 12)) return new DataView(buffer, offset, length);
+            if (view.getUint32(at + 12) > (64 << 20)) return null;   // no table of names is that large
             return new DataView(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
         }
         return null;
@@ -1771,7 +1890,7 @@ function formatJson(src) {
     const out = [];
     const n = src.length;
     let depth = 0, i = 0;
-    const newline = () => out.push('\n', '  '.repeat(depth));
+    const newline = () => out.push('\n', '  '.repeat(Math.min(depth, 200)));
     const skipSpace = j => { while (j < n && src.charCodeAt(j) <= 32) j++; return j; };
     while (i < n) {
         const c = src[i];
@@ -1826,7 +1945,7 @@ function formatJson(src) {
 function show(pane) {
     state.pane = pane;
     for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'message']) $(id).hidden = id !== pane;
-    if (pane !== 'binary') $('binary').replaceChildren();
+    if (pane !== 'binary') closeBinary();
     if (pane !== 'model') closeModel();
     if (pane !== 'archive') closeArchive();
     if (pane !== 'program') $('program').replaceChildren();
@@ -1928,6 +2047,8 @@ async function render() {
 async function load(msg) {
     const id = state.id = msg.id;
     renders++;
+    if (stepWorker) stepWorker.terminate();   // a model still being read is not waited for
+    stepWorker = null;
     const t0 = performance.now();
     state.path = msg.path;
     const folder = msg.path.endsWith('\\');   // the plugin hands over folders with a trailing backslash
@@ -1984,6 +2105,8 @@ function updateStatus() {
     $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
     const rigged = file && state.pane === 'model' && model;
+    $('st-binary').hidden = !(file && state.pane === 'binary' && state.size > 16384);
+    for (const button of $('st-binary').children) button.classList.toggle('on', (button.dataset.all === '1') === state.binaryAll);
     $('st-guides').hidden = !rigged;
     $('st-guides').classList.toggle('on', state.showGuides);
     $('st-skeleton').hidden = !(rigged && model.skeleton);
@@ -2040,6 +2163,7 @@ $('st-checker').addEventListener('click', () => setChecker(!state.checker));
 $('st-fit').addEventListener('click', () => setFit(!state.fit));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
+for (const button of $('st-binary').children) button.addEventListener('click', () => setBinaryAll(button.dataset.all === '1'));
 $('st-guides').addEventListener('click', () => setModelGuides(!state.showGuides));
 $('st-skeleton').addEventListener('click', () => setModelParts(!state.showSkeleton, state.showSkin));
 $('st-skin').addEventListener('click', () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin));   // without its skin, the skeleton at least
@@ -2100,6 +2224,8 @@ function search(msg) {
     if (state.pane === 'editor') {
         if (msg.first) editor.selection.moveTo(editor.getFirstVisibleRow(), 0);
         found = editor.find(msg.text, { backwards: msg.backwards, caseSensitive: msg.matchCase, wholeWord: msg.wholeWords, regExp: false, wrap: true, skipCurrent: !msg.first });
+    } else if (state.pane === 'binary') {
+        return void findInBinary(msg.text, msg);   // says itself what it found
     } else if (state.pane === 'table' && table) {
         found = searchTable(msg);
     } else {
@@ -2139,12 +2265,24 @@ window.addEventListener('keydown', e => {
     if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();
     if (e.ctrlKey && key === '0') return (image ? zoomImage(0) : zoom(0)), done();
     if (e.ctrlKey && key === 'r') return setRaw(!state.raw), done();
+    if (e.ctrlKey && key === 'f' && state.pane === 'binary') return ($('st-find').hidden = false), $('st-find').select(), done();
     if (e.ctrlKey ? OWN_CTRL_KEYS.has(key) : OWN_KEYS.has(e.key)) return;
     post('key:' + e.keyCode);
     done();
 }, true);
 
 window.addEventListener('wheel', e => {
+    // Sideways in a table: moved here, header and cells in one step. (Left to the browser, the
+    // cells move at once and the header only when the page hears of it, a moment behind.)
+    const holder = !e.ctrlKey && e.target.closest && e.target.closest('.tabulator-tableholder');
+    const sideways = holder ? e.deltaX || (e.shiftKey ? e.deltaY : 0) : 0;
+    if (sideways) {
+        e.preventDefault();
+        holder.scrollLeft += e.deltaMode ? sideways * 40 : sideways;
+        const header = holder.parentNode.querySelector('.tabulator-header-contents');
+        if (header) header.scrollLeft = holder.scrollLeft;
+        return;
+    }
     if (!e.ctrlKey) return;
     e.preventDefault();
     if (state.pane === 'image') zoomImage(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);

@@ -32,13 +32,30 @@ function unzip(buffer) {
         const data = bytes.subarray(start, start + entry.size);
         if (entry.method === 0) return data;
         if (entry.method !== 8) throw new Error('unsupported compression in the file');
-        return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+        return inflate(data, 'deflate-raw');
     };
     const xml = async name => {
         const data = await read(name);
         return data ? new DOMParser().parseFromString(new TextDecoder().decode(data), 'application/xml') : null;
     };
     return { names: [...entries.keys()], has: name => entries.has(name), read, xml };
+}
+
+// Unpacks deflated data, but no more than 512 MB of it: a small file can claim to hold any amount.
+async function inflate(data, format) {
+    const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream(format)).getReader(), pieces = [];
+    let length = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > (512 << 20)) { reader.cancel(); throw new Error('the file unpacks to too much'); }
+        pieces.push(value);
+    }
+    const whole = new Uint8Array(length);
+    let at = 0;
+    for (const piece of pieces) { whole.set(piece, at); at += piece.length; }
+    return whole;
 }
 
 // --- XML helpers: elements and attributes by local name, whatever their prefix ---
@@ -336,7 +353,7 @@ async function readOdt(buffer, urls) {
             const name = child.localName;
             if (name === 'span') { const span = element('span', cssOf(attr(child, 'style-name'))); await inline(child, span); into.append(span); }
             else if (name === 'a') { const link = element('a'), href = webLink(attr(child, 'href')); if (href) link.href = href; await inline(child, link); into.append(link); }
-            else if (name === 's') into.append(' '.repeat(+attr(child, 'c') || 1));
+            else if (name === 's') into.append(' '.repeat(Math.min(1000, +attr(child, 'c') || 1)));
             else if (name === 'tab') into.append('\t');
             else if (name === 'line-break') into.append(element('br'));
             else if (name === 'frame') await frame(child, into);
@@ -543,6 +560,7 @@ async function readPptx(buffer, urls) {
 function trimSheet(rows) {
     while (rows.length && rows[rows.length - 1].every(cell => cell === '')) rows.pop();
     const width = rows.reduce((max, row) => Math.max(max, row.findLastIndex(cell => cell !== '') + 1), 0);
+    if (rows.length * width > 5e6) rows.length = Math.floor(5e6 / width);   // a sheet can claim any size: five million cells are shown
     return rows.map(row => Array.from({ length: width }, (_, i) => row[i] ?? ''));
 }
 const sheetInfo = sheets => `${sheets.length.toLocaleString('en-US')} sheet${sheets.length === 1 ? '' : 's'}`;
@@ -593,11 +611,14 @@ async function readXlsx(buffer, urls) {
         if (attr(sheet, 'state') === 'hidden' || attr(sheet, 'state') === 'veryHidden' || !target || !/worksheets\//.test(target)) continue;
         const rows = [];
         for (const row of kids(path((await zip.xml(target))?.documentElement, 'sheetData'), 'row')) {
-            const cells = rows[(+attr(row, 'r') || rows.length + 1) - 1] = [];
+            const number = +attr(row, 'r') || rows.length + 1;
+            if (number > 1048576) continue;   // no sheet has more rows, or (below) more columns
+            const cells = rows[number - 1] = [];
             let next = 0;
             for (const c of kids(row, 'c')) {
                 const ref = /^([A-Z]+)/.exec(attr(c, 'r') || '');
                 const column = ref ? [...ref[1]].reduce((n, letter) => n * 26 + letter.charCodeAt(0) - 64, 0) - 1 : next;
+                if (column >= 16384) continue;
                 next = column + 1;
                 const type = attr(c, 't'), v = kid(c, 'v')?.textContent ?? '', formula = kid(c, 'f')?.textContent;
                 cells[column] = type === 's' ? strings[+v] ?? '' : type === 'inlineStr' ? all(kid(c, 'is'), 't').map(t => t.textContent).join('') :
@@ -716,7 +737,7 @@ function readRtf(buffer, urls) {
         } else if (c === '}') {
             emit(flushBytes());
             if (state.dest === 'fonttbl' && fontId != null) { fonts[fontId] = fontName.replace(/;\s*$/, '').trim(); fontId = null; fontName = ''; }
-            if (picture && state.dest === 'pict') {   // a PNG or JPEG stored as hex digits
+            if (picture && stack.length === picture.depth) {   // a PNG or JPEG stored as hex digits
                 const hex = picture.hex.join('');
                 if (picture.type && hex.length > 16) {
                     const data = new Uint8Array(hex.length >> 1);
@@ -751,10 +772,10 @@ function readRtf(buffer, urls) {
                 if (RTF_SKIPPED.has(name)) {
                     state.skip = true;
                     state.dest = name;
-                    if (name === 'pict') picture = { hex: [], type: '', width: 0 };
+                    if (name === 'pict' && !picture) picture = { hex: [], type: '', width: 0, depth: stack.length };
                 } else if (state.dest === 'fonttbl') { if (name === 'f') { if (fontId != null) fonts[fontId] = fontName.replace(/;\s*$/, '').trim(); fontId = n; fontName = ''; } }
                 else if (state.dest === 'colortbl') { if (['red', 'green', 'blue'].includes(name)) color[name] = n; }
-                else if (state.dest === 'pict') {
+                else if (state.dest === 'pict' && picture && stack.length === picture.depth) {
                     if (name === 'pngblip') picture.type = 'image/png';
                     else if (name === 'jpegblip') picture.type = 'image/jpeg';
                     else if (name === 'picwgoal') picture.width = n;
@@ -805,7 +826,7 @@ function readRtf(buffer, urls) {
             if (state.dest === 'colortbl') {
                 for (const ch of text) if (ch === ';') { colors.push(color.red != null ? `rgb(${color.red || 0},${color.green || 0},${color.blue || 0})` : null); color = {}; }
             } else if (state.dest === 'pict') {
-                picture.hex.push(text.replace(/[^0-9a-f]/gi, ''));
+                if (picture && stack.length === picture.depth) picture.hex.push(text.replace(/[^0-9a-f]/gi, ''));
             } else {
                 emit(flushBytes() + text);
             }
@@ -843,7 +864,13 @@ async function readWorkbook(buffer, urls, load) {
             const cell = sheet[key];
             if (key[0] !== '!' && cell.f && (cell.v === undefined || cell.v === '')) Object.assign(cell, { t: 's', v: '=' + cell.f, w: '=' + cell.f });
         }
-        const rows = sheet['!ref'] ? XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '', blankrows: true }) : [];
+        let rows = [];
+        if (sheet['!ref']) {   // the range the sheet claims, cut to what can be shown
+            const range = XLSX.utils.decode_range(sheet['!ref']);
+            range.e.r = Math.min(range.e.r, range.s.r + 199999);
+            range.e.c = Math.min(range.e.c, range.s.c + 999);
+            rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '', blankrows: true, range });
+        }
         sheets.push({ name, rows: trimSheet(rows.map(row => row.map(cell => String(cell ?? '')))) });
     });
     if (!sheets.length) throw new Error('no sheets in the file');

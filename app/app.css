@@ -260,4 +260,8 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #binary .bn-facts dt { color: var(--dim); }
 #binary .bn-facts dd { margin: 0; overflow-wrap: anywhere; }
 #binary .bn-heading { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--dim); }
-#binary .bn-hex { margin: 0; font: var(--font-px) var(--mono); line-height: 1.35; color: color-mix(in srgb, var(--fg) 82%, var(--bg)); }
+#binary .bn-facts dd.bn-strings { height: 2.9em; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }   /* always two lines: no jumping */
+#binary .bn-view { position: relative; }   /* as tall as the whole dump; only the rows in view are in it */
+#binary .bn-hex { position: absolute; left: 0; margin: 0; font: var(--font-px) var(--mono); line-height: 1.35; color: color-mix(in srgb, var(--fg) 82%, var(--bg)); }
+#binary .bn-hex mark { background: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--fg); border-radius: 2px; }
+#status #st-find { all: unset; flex: 0 1 260px; min-width: 120px; padding: 0 6px; border: var(--px) solid var(--status-line); border-radius: 3px; background: color-mix(in srgb, var(--status-fg) 8%, var(--status-bg)); cursor: text; user-select: text; }

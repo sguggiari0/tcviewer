@@ -71,10 +71,13 @@ function parseX3D(text, THREE, texture) {
         if (set.getAttribute('solid') === 'false') mesh.material.side = THREE.DoubleSide;
         return mesh;
     };
-    const walk = (el, parent) => {
+    let built = 0;   // nodes made so far: a file can reuse (USE) what it defined, any number of times over
+    const walk = (el, parent, depth = 0) => {
+        if (depth > 100) throw new Error('the X3D file is nested too deeply');
         for (let node of el.children) {
             node = resolve(node);
             const name = node.localName;
+            if (++built > 200000) throw new Error('the X3D file describes too much');
             if (name === 'Transform' || name === 'Group' || name === 'Collision' || name === 'Anchor' || name === 'Switch') {
                 const group = new THREE.Group();
                 group.name = node.getAttribute('DEF') || '';
@@ -85,7 +88,7 @@ function parseX3D(text, THREE, texture) {
                     group.quaternion.setFromAxisAngle(new THREE.Vector3(x, y, z).normalize(), angle);
                 }
                 parent.add(group);
-                walk(node, group);
+                walk(node, group, depth + 1);
             } else if (name === 'Shape') {
                 const mesh = shape(node);
                 if (mesh) parent.add(mesh);
@@ -144,7 +147,7 @@ function parseX(text, THREE, texture) {
         if (file && typeof file.values[0] === 'string' && file.values[0]) result.map = texture(file.values[0].replace(/\\\\/g, '/').replace(/\\/g, '/'));
         return result;
     };
-    const named = {};
+    const named = Object.create(null);   // by the names in the file, and nothing else
     for (const node of top) if (node.type === 'Material') named[node.name] = material(node);
 
     const mesh = node => {
@@ -152,7 +155,12 @@ function parseX(text, THREE, texture) {
         const readFaces = (v, from) => {
             const faces = [];
             let i = from + 1;
-            for (let f = 0; f < v[from] && i < v.length; f++) { const n = v[i]; faces.push(v.slice(i + 1, i + 1 + n)); i += 1 + n; }
+            for (let f = 0; f < v[from] && i < v.length; f++) {
+                const n = v[i];
+                if (!(n >= 0)) break;   // not a count: no file to go on with
+                faces.push(v.slice(i + 1, i + 1 + n));
+                i += 1 + n;
+            }
             return faces;
         };
         // DirectX is left-handed: z is mirrored, which also turns the faces the other way round.

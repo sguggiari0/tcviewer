@@ -155,8 +155,11 @@ the plugin (7 MB). Blender (`blend`) and Alembic (`abc`) files are not shown as 
 reader for them runs in a browser. Export them to one of the formats above.
 
 **Thumbnails.** In Total Commander's thumbnail view, 3D models (and Photoshop files) get a
-picture of their own: the model in plain grey, from the direction of the first view. Other
-kinds keep what Total Commander shows for them (Windows' thumbnail, or the icon).
+picture of their own: the model in plain grey on a clear ground, from the direction of the
+first view. Other kinds keep what Total Commander shows for them (Windows' thumbnail, or the
+icon). Total Commander keeps the thumbnails it once made: a file that still shows an old one
+(an STL file with Windows' own picture, say) gets the new one after *Re-load selected
+thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail cache in its settings.
 
 ### Programs
 
@@ -182,8 +185,12 @@ Change Settings Files Directly* opens the file).
 
 A file that is not text and of no kind above is not turned into text (which gives a blob of
 rubbish): the view says what kind of file it is (by the way it begins, or its extension), its
-size, dates and attributes, lists the stretches of readable text in it, and shows its first
-16 KB as a dump: offsets, bytes in hexadecimal, and the same as characters.
+size, dates and attributes, lists the stretches of readable text in it, and shows its bytes
+as a dump: offsets, bytes in hexadecimal, and the same as characters. The dump covers the
+first 16 KB, or with **All** in the status bar the whole file, whatever its size (only what
+is in view is read). Searching (Ctrl+F, or Total Commander's F7) looks through the bytes
+of the part shown: for the text, in UTF-8 and UTF-16, wherever in a row it begins or ends,
+and for bytes written in hexadecimal (`4d 5a 90`). What is found is marked in both columns.
 
 ## Keys
 

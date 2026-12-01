@@ -169,12 +169,26 @@ Globals& G() {
     return *g;
 }
 
+// The value of an environment variable; false if there is none (or it is longer than a path).
+bool Environment(const wchar_t* name, std::wstring& value) {
+    wchar_t text[MAX_PATH];
+    DWORD length = GetEnvironmentVariableW(name, text, ARRAYSIZE(text));
+    if (!length || length >= ARRAYSIZE(text)) return false;
+    value.assign(text, length);
+    return true;
+}
+
+std::mutex g_logLock;   // the name of the log file is read on every thread and set on one
+
 void Log(const wchar_t* fmt, ...) {
     // The file named in tcviewer.ini (read on first use for viewing) or in TCVIEWER_LOG (which
     // also serves the thumbnail thread, where nothing may have been read yet).
-    std::wstring file = G().cfg.logFile;
-    wchar_t named[MAX_PATH];
-    if (file.empty() && GetEnvironmentVariableW(L"TCVIEWER_LOG", named, ARRAYSIZE(named))) file = named;
+    std::wstring file;
+    {
+        std::lock_guard<std::mutex> guard(g_logLock);
+        file = G().cfg.logFile;
+    }
+    if (file.empty()) Environment(L"TCVIEWER_LOG", file);
     if (file.empty()) return;
     wchar_t buf[2048];
     va_list args;
@@ -240,9 +254,10 @@ void SendLoad(View& v) {
 // One of Total Commander's own colours, from the [Colors] or [ColorsDark] section of wincmd.ini,
 // as #rrggbb; "" if it is not configured there (then TC uses its default).
 std::wstring TcColor(bool dark, const wchar_t* key) {
-    wchar_t ini[MAX_PATH], value[32], *end;
-    if (!GetEnvironmentVariableW(L"COMMANDER_INI", ini, ARRAYSIZE(ini))) return L"";
-    GetPrivateProfileStringW(dark ? L"ColorsDark" : L"Colors", key, L"", value, ARRAYSIZE(value), ini);
+    wchar_t value[32], *end;
+    std::wstring ini;
+    if (!Environment(L"COMMANDER_INI", ini)) return L"";
+    GetPrivateProfileStringW(dark ? L"ColorsDark" : L"Colors", key, L"", value, ARRAYSIZE(value), ini.c_str());
     long color = wcstol(value, &end, 10);
     if (end == value || color < 0) return L"";
     return Format(L"#%02x%02x%02x", GetRValue(color), GetGValue(color), GetBValue(color));
@@ -305,27 +320,38 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   archive/<path> what is in an archive, as JSON
 //   head/<path>    the first 16 KB of a file
 //   stat/<path>    size, dates and attributes of a file, as JSON
+//   range/<path>?o=<offset>&n=<count>   a part of a file (at most 1 MB)
+//   find/<path>?o=<offset>&b=<bytes in hex>[&i=1][&back=1][&end=<offset>]   where those bytes are next, as JSON
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
 struct Target {
-    std::wstring route, path;
+    std::wstring route, path, query;   // query: what follows "?" in the address, as it came
 };
 Target ParseUrl(const std::wstring& url) {
     const size_t origin = ARRAYSIZE(kOrigin) - 1;
     if (url.compare(0, origin, kOrigin) != 0) return {};
-    std::wstring p = PercentDecode(url.substr(origin, url.find_first_of(L"?#", origin) - origin));
+    const size_t mark = url.find_first_of(L"?#", origin);
+    const std::wstring query = mark != std::wstring::npos && url[mark] == L'?' ? url.substr(mark + 1, url.find(L'#', mark) - mark - 1) : L"";
+    std::wstring p = PercentDecode(url.substr(origin, mark - origin));
     for (wchar_t& c : p)
         if (c == L'/') c = L'\\';
     if ((L"\\" + p + L"\\").find(L"\\..\\") != std::wstring::npos) return {};
+    // Nothing a file name cannot contain: such a path is no file, and must not get near a command line.
+    for (wchar_t c : p)
+        if (c < 0x20 || wcschr(L"\"<>|*?", c)) return {};
     size_t slash = p.find(L'\\');
     if (slash == std::wstring::npos) return {};
     std::wstring route = p.substr(0, slash);
     p.erase(0, slash + 1);
     if (route == L"app") return {route, g_dir + L"app\\" + p};
     if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media" &&
-        route != L"thumb" && route != L"icon" && route != L"pe" && route != L"archive" && route != L"head" && route != L"stat")
+        route != L"thumb" && route != L"icon" && route != L"pe" && route != L"archive" && route != L"head" && route != L"stat" &&
+        route != L"range" && route != L"find")
         return {};
-    if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
-    if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p};   // from "C:\" on
+    if (p.compare(0, 4, L"UNC\\") == 0) {   // a share on a server; not the device namespaces (server "." or "?")
+        if (p.size() < 6 || p[4] == L'\\' || (p[4] == L'.' && p[5] == L'\\')) return {};
+        return {route, L"\\\\" + p.substr(4), query};
+    }
+    if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p, query};   // from "C:\" on
     return {};
 }
 
@@ -739,7 +765,7 @@ std::string ZipListing(const std::wstring& path) {
         if (pos + 46 + nameLength + extraLength > room) break;
         const BYTE* name = e + 46;
         const BYTE* extra = name + nameLength;
-        for (WORD x = 0; extra && x + 4 <= extraLength;) {   // Zip64: sizes that do not fit in 32 bits
+        for (unsigned x = 0; extra && x + 4 <= extraLength;) {   // Zip64: sizes that do not fit in 32 bits
             const WORD id = u16(extra + x), length = u16(extra + x + 2);
             if (id == 1 && x + 4 + length <= extraLength) {
                 WORD used = 0;
@@ -759,6 +785,7 @@ std::string ZipListing(const std::wstring& path) {
 // Windows' own tar.exe (libarchive) prints for it, as JSON {"format":"listing","text":"..."}.
 // The program is only asked to list, is given 20 seconds, and is ended when the view moves on.
 std::string ToolListing(const std::wstring& path, const std::atomic<long>& epoch, long mine) {
+    if (path.find(L'"') != std::wstring::npos) return "";   // could not be quoted on the command line
     wchar_t system[MAX_PATH];
     if (!GetSystemDirectoryW(system, ARRAYSIZE(system))) return "";
     std::wstring tool = std::wstring(system) + L"\\tar.exe", command = L"\"" + tool + L"\" -tvf \"" + path + L"\"";
@@ -824,6 +851,68 @@ std::string ToolListing(const std::wstring& path, const std::atomic<long>& epoch
 
 bool IsZipArchive(const wchar_t* path);
 
+// The value of a parameter of a query ("o=16&n=4096"); "" if it is not there.
+std::wstring QueryValue(const std::wstring& query, const wchar_t* name) {
+    const std::wstring key = std::wstring(name) + L"=";
+    for (size_t at = 0; at < query.size();) {
+        size_t end = query.find(L'&', at);
+        if (end == std::wstring::npos) end = query.size();
+        if (query.compare(at, key.size(), key) == 0) return query.substr(at + key.size(), end - at - key.size());
+        at = end + 1;
+    }
+    return L"";
+}
+
+// Looks for a sequence of bytes in a file, from an offset on (or, backwards, before it), up to
+// `end`. With ignoreCase, the letters A-Z match in either case. Answers {"offset":n}, n = -1 if
+// it is not there. Stops when the view moves on.
+std::string FindBytes(const std::wstring& path, const std::wstring& query, const std::atomic<long>& epoch, long mine) {
+    std::string needle;
+    const std::wstring hex = QueryValue(query, L"b");
+    for (size_t i = 0; i + 1 < hex.size() && needle.size() < 4096; i += 2) needle += (char)wcstoul(hex.substr(i, 2).c_str(), nullptr, 16);
+    const bool ignoreCase = QueryValue(query, L"i") == L"1", backwards = QueryValue(query, L"back") == L"1";
+    auto lower = [&](unsigned char c) { return ignoreCase && c >= 'A' && c <= 'Z' ? (unsigned char)(c + 32) : c; };
+    for (char& c : needle) c = (char)lower((unsigned char)c);
+    FileBytes f(path);
+    const ULONGLONG limit = QueryValue(query, L"end").empty() ? f.size : std::min<ULONGLONG>(f.size, _wcstoui64(QueryValue(query, L"end").c_str(), nullptr, 10));
+    const ULONGLONG start = std::min<ULONGLONG>(_wcstoui64(QueryValue(query, L"o").c_str(), nullptr, 10), limit);
+    long long found = -1;
+    const size_t length = needle.size(), chunk = 1 << 20;
+    if (length && length <= limit) {
+        // The file is gone through in pieces of 1 MB that overlap by the length of what is looked for.
+        for (ULONGLONG at = backwards ? start : start; found < 0 && epoch.load() == mine;) {
+            ULONGLONG from, to;   // the piece [from, to)
+            if (backwards) {
+                to = std::min<ULONGLONG>(at + length - 1, limit);
+                from = to > chunk ? to - chunk : 0;
+            } else {
+                from = at;
+                to = std::min<ULONGLONG>(from + chunk, limit);
+            }
+            if (to < from + length) break;
+            const unsigned char* data = f.at<unsigned char>(from, to - from);
+            if (!data) break;
+            const size_t count = (size_t)(to - from) - length + 1;
+            for (size_t k = 0; k < count && found < 0; k++) {
+                const size_t i = backwards ? count - 1 - k : k;
+                if (lower(data[i]) != (unsigned char)needle[0]) continue;
+                size_t j = 1;
+                while (j < length && lower(data[i + j]) == (unsigned char)needle[j]) j++;
+                if (j == length) found = (long long)(from + i);
+            }
+            f.pieces.clear();   // read and done with
+            if (backwards) {
+                if (from == 0) break;
+                at = from;
+            } else {
+                if (to >= limit) break;
+                at = to - length + 1;
+            }
+        }
+    }
+    return Utf8(Format(L"{\"offset\":%lld}", found));
+}
+
 // --- answering requests ----------------------------------------------------------
 
 void Respond(ICoreWebView2Environment* env, ICoreWebView2WebResourceRequestedEventArgs* args, IStream* body, const wchar_t* type) {
@@ -858,6 +947,8 @@ DWORD WINAPI JobThread(void* param) {
         Thumbnail(job->target.path, job->body, true);
     else if (job->target.route == L"pe")
         job->body = ProgramInfo(job->target.path);
+    else if (job->target.route == L"find")
+        job->body = FindBytes(job->target.path, job->target.query, *job->epoch, job->mine);
     else if (job->target.route == L"archive") {
         if (IsZipArchive(job->target.path.c_str())) job->body = ZipListing(job->target.path);
         if (job->body.empty()) job->body = ToolListing(job->target.path, *job->epoch, job->mine);
@@ -890,8 +981,17 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direc
     if (!v.env || FAILED(args->get_Request(&request)) || FAILED(request->get_Uri(&uri))) return;
     Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
+    // A network path is only served from the share the viewed file is on: a file must not be able
+    // to make this computer call on a server of its choosing (a picture in a Markdown file, say).
+    if (target.route != L"app" && target.path.compare(0, 2, L"\\\\") == 0) {
+        size_t share = target.path.find(L'\\', 2);
+        share = share == std::wstring::npos ? share : target.path.find(L'\\', share + 1);
+        if (share == std::wstring::npos || v.file.size() < share || _wcsnicmp(target.path.c_str(), v.file.c_str(), share + 1) != 0)
+            return Respond(v.env.Get(), args, nullptr, L"");
+    }
 
-    const bool quick = target.route == L"app" || target.route == L"file" || target.route == L"info" || target.route == L"head" || target.route == L"stat";
+    const bool quick = target.route == L"app" || target.route == L"file" || target.route == L"info" || target.route == L"head" || target.route == L"stat" ||
+                       target.route == L"range";
     if (!quick && !target.path.empty()) {   // all that can take long
         if (direct) return Respond(v.env.Get(), args, nullptr, L"");
         Job* job = new Job{target, v.epoch, v.epoch->load(), {}, v.env, args, nullptr};
@@ -904,12 +1004,16 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direc
     }
     ComPtr<IStream> body;
     const wchar_t* type = L"application/json";
-    if (target.route == L"head") {
-        std::string head(16384, '\0');
+    if (target.route == L"head" || target.route == L"range") {
+        const bool range = target.route == L"range";
+        LARGE_INTEGER offset;
+        offset.QuadPart = range ? (LONGLONG)_wcstoui64(QueryValue(target.query, L"o").c_str(), nullptr, 10) : 0;
+        std::string head(range ? std::clamp<size_t>((size_t)wcstoul(QueryValue(target.query, L"n").c_str(), nullptr, 10), 1, 1 << 20) : 16384, '\0');
         DWORD got = 0;
         HANDLE file = CreateFileW(target.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (file != INVALID_HANDLE_VALUE) {
-            if (ReadFile(file, head.data(), (DWORD)head.size(), &got, nullptr)) body.Attach(SHCreateMemStream((const BYTE*)head.data(), got));
+            if (SetFilePointerEx(file, offset, nullptr, FILE_BEGIN) && ReadFile(file, head.data(), (DWORD)head.size(), &got, nullptr))
+                body.Attach(SHCreateMemStream((const BYTE*)head.data(), got));
             CloseHandle(file);
         }
         type = L"application/octet-stream";
@@ -1294,9 +1398,10 @@ void ReadConfig() {
     c.keepWarm = num(L"KeepWarm", 1) != 0;
     c.devTools = num(L"DevTools", 0) != 0;
     c.background = str(L"Background", c.background);
-    c.logFile = str(L"LogFile", L"");
-    wchar_t env[MAX_PATH];
-    if (GetEnvironmentVariableW(L"TCVIEWER_LOG", env, ARRAYSIZE(env))) c.logFile = env;
+    std::wstring logFile = str(L"LogFile", L"");
+    Environment(L"TCVIEWER_LOG", logFile);
+    std::lock_guard<std::mutex> guard(g_logLock);
+    c.logFile = logFile;
 }
 
 // One-time setup on the first file. False: WebView2 cannot be used here, let TC show the file itself.
@@ -1320,10 +1425,9 @@ bool Init() {
     CoTaskMemFree(version);
 
     // The WebView2 profile (cache, remembered view settings). TCVIEWER_DATA keeps test runs out of the real one.
-    wchar_t data[MAX_PATH];
     PWSTR local = nullptr;
-    if (GetEnvironmentVariableW(L"TCVIEWER_DATA", data, ARRAYSIZE(data))) {
-        g.userData = data;
+    if (Environment(L"TCVIEWER_DATA", g.userData)) {
+        // taken from the environment
     } else {
         if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) return false;
         g.userData = std::wstring(local) + L"\\TCViewer\\WebView2";
@@ -1496,6 +1600,11 @@ struct ThumbRequest {
     HANDLE done = nullptr;                 // set when `picture` holds the answer
     HBITMAP picture = nullptr;
     std::atomic<bool> abandoned{false};    // the caller gave up waiting: nobody takes the picture
+
+    ~ThumbRequest() {   // when the last of caller and thread lets go
+        if (picture) DeleteObject(picture);
+        if (done) CloseHandle(done);
+    }
 };
 using ThumbRequestPtr = std::shared_ptr<ThumbRequest>;
 
@@ -1542,7 +1651,7 @@ HBITMAP BitmapFromPng(const std::string& png) {
     if (!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
         FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) || FAILED(decoder->GetFrame(0, &frame)) ||
         FAILED(wic->CreateFormatConverter(&converter)) ||
-        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
         FAILED(converter->GetSize(&width, &height)) || !width || !height || width > 4096 || height > 4096)
         return nullptr;
     BITMAPINFO info = {};
@@ -1571,6 +1680,7 @@ DWORD WINAPI ThumbThread(void*) {
     static ThumbRequestPtr current;   // the request the page is working on
     static ULONGLONG since = 0;
     static int sequence = 0;
+    static int idle = 0;   // seconds with requests waiting and no page to give them to
     static auto fail = [] {
         std::lock_guard<std::mutex> guard(T().lock);
         T().failed = true;
@@ -1588,15 +1698,19 @@ DWORD WINAPI ThumbThread(void*) {
         }
         current->id = ++sequence;
         since = GetTickCount64();
+        view.file = current->path;   // what may be read from (see Serve)
         PostJson(view, Format(L"{\"type\":\"thumbnail\",\"id\":%d,\"width\":%d,\"height\":%d,\"path\":", current->id, current->width, current->height) +
                            Json(current->path) + L"}");
     };
     static auto finish = [](HBITMAP picture) {
         if (!current) return;
-        if (current->abandoned) {
-            if (picture) DeleteObject(picture);
-        } else {
-            current->picture = picture;
+        {
+            std::lock_guard<std::mutex> guard(T().lock);   // against the caller giving up at this moment
+            if (current->abandoned) {
+                if (picture) DeleteObject(picture);
+            } else {
+                current->picture = picture;
+            }
         }
         SetEvent(current->done);
         current.reset();
@@ -1605,13 +1719,12 @@ DWORD WINAPI ThumbThread(void*) {
     HWND window = nullptr;
     HMODULE loader = nullptr;
     CreateEnvironmentFn create = nullptr;
-    wchar_t data[MAX_PATH];
     std::wstring userData;
     PWSTR local = nullptr;
     // A profile of its own, next to the one for viewing: WebView2 lets a profile be used from one
     // thread of a process only (creating the control fails with ERROR_INVALID_STATE otherwise).
-    if (GetEnvironmentVariableW(L"TCVIEWER_DATA", data, ARRAYSIZE(data))) {
-        userData = data;
+    if (Environment(L"TCVIEWER_DATA", userData)) {
+        // taken from the environment
     } else if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) {
         userData = std::wstring(local) + L"\\TCViewer\\WebView2";
         CoTaskMemFree(local);
@@ -1668,7 +1781,15 @@ DWORD WINAPI ThumbThread(void*) {
                     }).Get(), &token);
             view.web->add_ProcessFailed(
                 MakeCallback<ICoreWebView2ProcessFailedEventHandler>(
-                    [](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
+                    [](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                        COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                        args->get_ProcessFailedKind(&kind);
+                        if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {   // nothing left to reload: no more thumbnails
+                            view.ready = false;
+                            finish(nullptr);
+                            return fail(), S_OK;
+                        }
+                        if (kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) return S_OK;
                         view.ready = false;   // the page died on a file: answer "no picture", and start it again
                         finish(nullptr);
                         if (view.web) view.web->Reload();
@@ -1698,6 +1819,21 @@ DWORD WINAPI ThumbThread(void*) {
         if (msg.hwnd == nullptr && msg.message == WM_THUMB_WAKE) {
             next();
         } else if (msg.hwnd == nullptr && msg.message == WM_TIMER) {
+            if (!view.ready && !current) {   // the page is not there (yet, or any more): do not let requests wait for ever
+                bool stuck;
+                {
+                    std::lock_guard<std::mutex> guard(T().lock);
+                    while (!T().waiting.empty() && T().waiting.front()->abandoned) T().waiting.pop_front();
+                    stuck = !T().waiting.empty() && ++idle > 20;
+                    if (T().waiting.empty()) idle = 0;
+                }
+                if (stuck) {
+                    Log(L"thumbnails: the page does not start");
+                    fail();
+                }
+            } else {
+                idle = 0;
+            }
             if (current && GetTickCount64() - since > 7000) {
                 Log(L"thumbnails: no answer for %ls", current->path.c_str());
                 finish(nullptr);
@@ -1732,7 +1868,6 @@ HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
             else T().failed = true;
         }
         if (T().failed) {
-            CloseHandle(request->done);
             return nullptr;
         }
         T().waiting.push_back(request);
@@ -1740,11 +1875,15 @@ HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
     for (int tries = 0; tries < 50 && !PostThreadMessageW(T().thread, WM_THUMB_WAKE, 0, 0); tries++) Sleep(10);   // until the thread has its queue
     // The first picture includes starting the WebView2; a later one that takes this long is given up.
     const ULONGLONG asked = GetTickCount64();
-    if (WaitForSingleObject(request->done, 9000) != WAIT_OBJECT_0) request->abandoned = true;
-    Log(L"thumbnail of %ls, %dx%d: %ls after %llu ms (thread %lu)", file, width, height, request->abandoned ? L"given up" : request->picture ? L"drawn" : L"none",
+    const bool answered = WaitForSingleObject(request->done, 9000) == WAIT_OBJECT_0;
+    HBITMAP picture = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(T().lock);
+        if (answered) std::swap(picture, request->picture);   // now the caller's
+        else request->abandoned = true;
+    }
+    Log(L"thumbnail of %ls, %dx%d: %ls after %llu ms (thread %lu)", file, width, height, !answered ? L"given up" : picture ? L"drawn" : L"none",
         GetTickCount64() - asked, GetCurrentThreadId());
-    HBITMAP picture = request->abandoned ? nullptr : request->picture;
-    if (!request->abandoned) CloseHandle(request->done);   // an abandoned request keeps its event: the thread may still set it
     return picture;
 }
 

@@ -3,4 +3,4 @@ description=TCViewer - previews text and code (Sublime style), Markdown, tables,
 type=wlx
 file=tcviewer.wlx64
 defaultdir=TCViewer
-version=0.3
+version=0.4
