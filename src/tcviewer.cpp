@@ -25,6 +25,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <functional>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -49,42 +50,6 @@ const wchar_t kHostClass[] = L"TCViewerHost";
 // for every drive there is when a view is created; the page is told which ("drives" in init)
 // and takes anything else, such as network paths, from /file/.
 const wchar_t kDriveHost[] = L"?.drive.tcv.example";
-
-// Extensions offered to Total Commander by default. TC stores the resulting detect
-// string in wincmd.ini, where it can be edited (Configuration > Plugins > Lister).
-// Most important first: the string is cut off where TC's buffer (2 KB) ends.
-const char* const kExtensions[] = {
-    // text
-    "TXT", "LOG", "TODO", "MD", "MARKDOWN",
-    // scripts and C family
-    "PY", "PYW", "PYI", "LUA", "LUAU", "JS", "MJS", "CJS", "TS", "MTS", "CTS", "JSX", "TSX",
-    "PS1", "PSM1", "PSD1", "BAT", "CMD",
-    "H", "HPP", "HH", "HXX", "C", "CC", "CPP", "CXX", "INL",
-    // images (.svg is here too: shown as an image, with its source one click away)
-    "PNG", "JPG", "JPEG", "JFIF", "GIF", "BMP", "ICO", "WEBP", "AVIF", "SVG", "TIF", "TIFF",
-    "HEIC", "HEIF", "PSD", "PSB", "APNG", "JXR",
-    // data and configuration
-    "CSV", "TSV", "JSON", "JSONC", "JSON5", "JSONL", "NDJSON", "YAML", "YML", "TOML",
-    "XML", "XSD", "XSL", "XSLT", "PLIST", "INI", "CFG", "CONF", "PROPERTIES", "ENV",
-    "EDITORCONFIG", "GITIGNORE", "GITATTRIBUTES",
-    // audio, video, documents
-    "MP3", "WAV", "FLAC", "OGG", "OGA", "OPUS", "M4A", "AAC", "WEBA",
-    "MP4", "M4V", "WEBM", "MOV", "MKV", "OGV", "PDF", "HTML", "HTM", "XHTML",
-    "DOCX", "XLSX", "PPTX", "ODT", "ODS", "RTF", "DOCM", "XLSM", "TTF", "OTF", "WOFF", "WOFF2",
-    // video the browser engine cannot play: shown with a still and its details (and kept away
-    // from Total Commander's own player, which would hold on to the files that follow)
-    "AVI", "WMV", "MPG", "MPEG",
-    // other widely used languages
-    "CS", "JAVA", "KT", "KTS", "GO", "RS", "SWIFT", "DART", "RB", "PHP", "PL", "PM",
-    "SH", "BASH", "ZSH", "FISH", "SQL", "R", "JL", "SCALA", "GROOVY", "GRADLE", "M", "MM",
-    "CSS", "SCSS", "SASS", "LESS", "VUE", "SVELTE",
-    "GLSL", "VERT", "FRAG", "HLSL", "SHADER", "ASM", "S",
-    "PAS", "VB", "VBS", "FS", "FSX", "HS", "ML", "ERL", "EX", "EXS", "CLJ", "LISP", "SCM", "EL",
-    "ZIG", "NIM", "D", "TCL", "GD", "AHK",
-    // build files, patches, schemas, documentation
-    "CMAKE", "MK", "DOCKERFILE", "DIFF", "PATCH", "PROTO", "GRAPHQL", "GQL", "TF", "HCL",
-    "RST", "ADOC", "TEX", "BIB", "MDX",
-};
 
 // --- small helpers -----------------------------------------------------------
 
@@ -328,6 +293,9 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   totals/<path>  the number and size of all files below a folder, as JSON
 //   media/<path>   details of an audio or video file, as JSON
 //   thumb/<path>   the picture Windows has for a file (video frame, album cover), as PNG
+//   icon/<path>    the file's icon, as PNG
+//   pe/<path>      what a program file says about itself, as JSON
+//   archive/<path> what is in an archive, as JSON
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
 struct Target {
     std::wstring route, path;
@@ -345,7 +313,7 @@ Target ParseUrl(const std::wstring& url) {
     p.erase(0, slash + 1);
     if (route == L"app") return {route, g_dir + L"app\\" + p};
     if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media" &&
-        route != L"thumb")
+        route != L"thumb" && route != L"icon" && route != L"pe" && route != L"archive")
         return {};
     if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
     if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p};   // from "C:\" on
@@ -476,7 +444,8 @@ std::string MediaInfo(const std::wstring& path) {
 
 // The picture Windows shows for a file in Explorer, if it has one of its own (a frame of a
 // video, the cover stored in an audio file), as PNG.
-bool Thumbnail(const std::wstring& path, std::string& png) {
+// With `icon`, the file's icon instead (as large as there is one, with its transparency).
+bool Thumbnail(const std::wstring& path, std::string& png, bool icon = false) {
     ComPtr<IShellItemImageFactory> factory;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;
@@ -487,10 +456,11 @@ bool Thumbnail(const std::wstring& path, std::string& png) {
     HGLOBAL memory = nullptr;
     STATSTG stat = {};
     if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory))) ||
-        FAILED(factory->GetImage({1280, 1280}, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &picture)))
+        FAILED(icon ? factory->GetImage({256, 256}, SIIGBF_ICONONLY, &picture)
+                    : factory->GetImage({1280, 1280}, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &picture)))
         return false;
     bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
-              SUCCEEDED(wic->CreateBitmapFromHBITMAP(picture, nullptr, WICBitmapIgnoreAlpha, &bitmap)) &&
+              SUCCEEDED(wic->CreateBitmapFromHBITMAP(picture, nullptr, icon ? WICBitmapUsePremultipliedAlpha : WICBitmapIgnoreAlpha, &bitmap)) &&
               SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
               SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
               SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) &&
@@ -577,6 +547,274 @@ std::string FolderTotals(const std::wstring& folder, const std::atomic<long>& ep
                        denied, pending.empty() ? L"true" : L"false"));
 }
 
+// --- programs (exe, dll, ...) ----------------------------------------------------
+
+// A file opened for reading, and bounds-checked access to pieces of it: the files looked at are
+// not trusted to be well-formed. (Read, not mapped into memory: a mapped file on a drive that
+// goes away would take Total Commander down with it.)
+struct FileBytes {
+    HANDLE file = INVALID_HANDLE_VALUE;
+    ULONGLONG size = 0;
+    std::deque<std::vector<BYTE>> pieces;   // what has been read, kept while the object lives
+
+    explicit FileBytes(const std::wstring& path) {
+        LARGE_INTEGER length = {};
+        file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE && GetFileSizeEx(file, &length)) size = (ULONGLONG)length.QuadPart;
+    }
+    ~FileBytes() {
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    }
+    FileBytes(const FileBytes&) = delete;
+    FileBytes& operator=(const FileBytes&) = delete;
+
+    // `count` objects of type T at an offset, or null if they are not all inside the file
+    // (or more than 256 MB, or unreadable).
+    template <class T>
+    const T* at(ULONGLONG offset, ULONGLONG count = 1) {
+        LARGE_INTEGER position;
+        position.QuadPart = (LONGLONG)offset;
+        if (offset > size || count > (size - offset) / sizeof(T) || count * sizeof(T) > (256u << 20)) return nullptr;
+        std::vector<BYTE> piece((size_t)(count * sizeof(T)));
+        DWORD got = 0;
+        if (!SetFilePointerEx(file, position, nullptr, FILE_BEGIN) || !ReadFile(file, piece.data(), (DWORD)piece.size(), &got, nullptr) || got != piece.size())
+            return nullptr;
+        pieces.push_back(std::move(piece));
+        return (const T*)pieces.back().data();
+    }
+};
+
+// What a program file says about itself, as JSON: its version resource (description, company,
+// version, ...) and its header (processor, kind, the libraries it uses, ...). "" if it is no
+// program (PE) file.
+std::string ProgramInfo(const std::wstring& path) {
+    std::wstring json = L"{";
+    FileBytes f(path);
+    const IMAGE_DOS_HEADER* dos = f.at<IMAGE_DOS_HEADER>(0);
+    if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return "";
+    const ULONGLONG nt = (ULONGLONG)dos->e_lfanew;
+    const DWORD* signature = f.at<DWORD>(nt);
+    const IMAGE_FILE_HEADER* header = f.at<IMAGE_FILE_HEADER>(nt + 4);
+    const WORD* magic = f.at<WORD>(nt + 4 + sizeof(IMAGE_FILE_HEADER));
+    if (!signature || *signature != IMAGE_NT_SIGNATURE || !header || !magic) return "";
+    const bool wide = *magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    if (!wide && *magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) return "";
+    const ULONGLONG optional = nt + 4 + sizeof(IMAGE_FILE_HEADER);
+    WORD subsystem = 0;
+    DWORD directoryCount = 0;
+    const IMAGE_DATA_DIRECTORY* directories = nullptr;
+    if (wide) {
+        if (const auto* o = f.at<IMAGE_OPTIONAL_HEADER64>(optional)) subsystem = o->Subsystem, directoryCount = o->NumberOfRvaAndSizes;
+        directories = f.at<IMAGE_DATA_DIRECTORY>(optional + offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory), IMAGE_NUMBEROF_DIRECTORY_ENTRIES);
+    } else {
+        if (const auto* o = f.at<IMAGE_OPTIONAL_HEADER32>(optional)) subsystem = o->Subsystem, directoryCount = o->NumberOfRvaAndSizes;
+        directories = f.at<IMAGE_DATA_DIRECTORY>(optional + offsetof(IMAGE_OPTIONAL_HEADER32, DataDirectory), IMAGE_NUMBEROF_DIRECTORY_ENTRIES);
+    }
+    directoryCount = directories ? std::min<DWORD>(directoryCount, IMAGE_NUMBEROF_DIRECTORY_ENTRIES) : 0;
+    const WORD sectionCount = std::min<WORD>(header->NumberOfSections, 96);
+    const IMAGE_SECTION_HEADER* sections = f.at<IMAGE_SECTION_HEADER>(optional + header->SizeOfOptionalHeader, sectionCount);
+
+    // Where in the file an address of the loaded program (RVA) is; 0 if nowhere.
+    auto offsetOf = [&](DWORD rva) -> ULONGLONG {
+        for (WORD i = 0; sections && i < sectionCount; i++) {
+            const DWORD start = sections[i].VirtualAddress, length = std::max(sections[i].Misc.VirtualSize, sections[i].SizeOfRawData);
+            if (rva >= start && rva - start < length) return (ULONGLONG)sections[i].PointerToRawData + (rva - start);
+        }
+        return 0;
+    };
+    auto directory = [&](DWORD index) -> IMAGE_DATA_DIRECTORY {
+        return index < directoryCount ? directories[index] : IMAGE_DATA_DIRECTORY{};
+    };
+
+    json += Format(L"\"machine\":%u,\"bits\":%d,\"subsystem\":%u,\"dll\":%ls,\"timestamp\":%u,\"signed\":%ls,\"managed\":%ls",
+                   header->Machine, wide ? 64 : 32, subsystem, (header->Characteristics & IMAGE_FILE_DLL) ? L"true" : L"false",
+                   header->TimeDateStamp, directory(IMAGE_DIRECTORY_ENTRY_SECURITY).Size ? L"true" : L"false",
+                   directory(IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR).Size ? L"true" : L"false");
+
+    json += L",\"sections\":[";
+    for (WORD i = 0; sections && i < sectionCount; i++) {
+        char name[9] = {};
+        memcpy(name, sections[i].Name, 8);
+        json += (i ? L"," : L"") + (L"{\"name\":" + Json(Wide(name, 28591)) + Format(L",\"size\":%u}", sections[i].SizeOfRawData));
+    }
+    json += L"],\"imports\":[";
+    if (ULONGLONG at = offsetOf(directory(IMAGE_DIRECTORY_ENTRY_IMPORT).VirtualAddress)) {
+        for (int i = 0; i < 1000; i++) {
+            const IMAGE_IMPORT_DESCRIPTOR* import = f.at<IMAGE_IMPORT_DESCRIPTOR>(at + (ULONGLONG)i * sizeof(IMAGE_IMPORT_DESCRIPTOR));
+            if (!import || !import->Name) break;
+            const ULONGLONG nameAt = offsetOf(import->Name);
+            const ULONGLONG room = nameAt && nameAt < f.size ? std::min<ULONGLONG>(200, f.size - nameAt) : 0;
+            const char* text = room ? f.at<char>(nameAt, room) : nullptr;
+            std::string name;
+            for (ULONGLONG c = 0; text && c < room && text[c] >= 0x20 && text[c] < 0x7F; c++) name += text[c];
+            if (!name.empty()) json += (json.back() == L'[' ? L"" : L",") + Json(Wide(name.c_str(), 28591));
+        }
+    }
+    json += L"]";
+    if (ULONGLONG at = offsetOf(directory(IMAGE_DIRECTORY_ENTRY_EXPORT).VirtualAddress))
+        if (const IMAGE_EXPORT_DIRECTORY* exports = f.at<IMAGE_EXPORT_DIRECTORY>(at)) json += Format(L",\"exports\":%u", exports->NumberOfFunctions);
+
+    // The version resource, as Windows reads it.
+    DWORD ignored = 0, length = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    std::vector<BYTE> version(length);
+    if (length && GetFileVersionInfoW(path.c_str(), 0, length, version.data())) {
+        VS_FIXEDFILEINFO* fixed = nullptr;
+        UINT size = 0;
+        struct Translation { WORD language, codepage; }* translation = nullptr;
+        json += L",\"version\":{";
+        if (VerQueryValueW(version.data(), L"\\", (void**)&fixed, &size) && fixed && size >= sizeof(*fixed))
+            json += Format(L"\"number\":\"%u.%u.%u.%u\"", HIWORD(fixed->dwFileVersionMS), LOWORD(fixed->dwFileVersionMS),
+                           HIWORD(fixed->dwFileVersionLS), LOWORD(fixed->dwFileVersionLS));
+        if (VerQueryValueW(version.data(), L"\\VarFileInfo\\Translation", (void**)&translation, &size) && translation && size >= sizeof(*translation))
+            for (const wchar_t* name : {L"FileDescription", L"ProductName", L"CompanyName", L"FileVersion", L"ProductVersion", L"LegalCopyright",
+                                        L"OriginalFilename", L"InternalName", L"Comments", L"LegalTrademarks"}) {
+                wchar_t* text = nullptr;
+                std::wstring key = Format(L"\\StringFileInfo\\%04x%04x\\%ls", translation->language, translation->codepage, name);
+                if (VerQueryValueW(version.data(), key.c_str(), (void**)&text, &size) && text && size > 1)
+                    json += (json.back() == L'{' ? L"" : L",") + Json(name) + L":" + Json(std::wstring(text, wcsnlen(text, size)));
+            }
+        json += L"}";
+    }
+    return Utf8(json + L"}");
+}
+
+// --- archives --------------------------------------------------------------------
+
+// The date and time of a zip entry (local time, as MS-DOS wrote it) in ms since 1970.
+long long DosTimeMs(WORD date, WORD time) {
+    FILETIME local, utc;
+    return DosDateTimeToFileTime(date, time, &local) && LocalFileTimeToFileTime(&local, &utc) ? UnixMs(utc) : 0;
+}
+
+// What is in a zip file, as JSON, read from its directory at the end of the file:
+//   {"format":"zip","count":n,"comment":"...","entries":[[name, size, packed size, modified, encrypted, method], ...]}
+// At most kMaxListed entries are listed. "" if the file has no zip directory.
+const size_t kMaxListed = 50000;
+std::string ZipListing(const std::wstring& path) {
+    FileBytes f(path);
+    if (f.size < 22) return "";
+    auto u16 = [](const BYTE* p) { return (WORD)(p[0] | p[1] << 8); };
+    auto u32 = [](const BYTE* p) { return (DWORD)p[0] | (DWORD)p[1] << 8 | (DWORD)p[2] << 16 | (DWORD)p[3] << 24; };
+    auto u64 = [&](const BYTE* p) { return (ULONGLONG)u32(p) | (ULONGLONG)u32(p + 4) << 32; };
+    // The "end of central directory" record is in the last 64 KB (it is followed by a comment at most that long).
+    const ULONGLONG tailLength = std::min<ULONGLONG>(f.size, 22 + 65535), tailAt = f.size - tailLength;
+    const BYTE* tail = f.at<BYTE>(tailAt, tailLength);
+    if (!tail) return "";
+    ULONGLONG end = tailLength - 22;
+    while (u32(tail + end) != 0x06054b50) {
+        if (!end) return "";
+        end--;
+    }
+    end += tailAt;
+    const BYTE* record = f.at<BYTE>(end, 22);
+    if (!record) return "";
+    ULONGLONG count = u16(record + 10), at = u32(record + 16);
+    const WORD commentLength = u16(record + 20);
+    const BYTE* comment = f.at<BYTE>(end + 22, commentLength);
+    // Large archives (Zip64) keep the real numbers in a record of their own, pointed to from before this one.
+    if (const BYTE* locator = end >= 20 ? f.at<BYTE>(end - 20, 20) : nullptr; locator && u32(locator) == 0x07064b50)
+        if (const BYTE* big = f.at<BYTE>(u64(locator + 8), 56); big && u32(big) == 0x06064b50) count = u64(big + 32), at = u64(big + 48);
+
+    std::wstring json = Format(L"{\"format\":\"zip\",\"count\":%llu,\"comment\":", count) +
+                        Json(comment ? Wide(std::string((const char*)comment, commentLength).c_str(), 437) : L"") + L",\"entries\":[";
+    // The directory is read in one piece (as much of it as the listed entries can need) and walked in memory.
+    const ULONGLONG room = at < end ? std::min<ULONGLONG>(end - at, 128u << 20) : 0;
+    const BYTE* list = room ? f.at<BYTE>(at, room) : nullptr;
+    ULONGLONG pos = 0;
+    for (ULONGLONG i = 0; list && i < count && i < kMaxListed; i++) {
+        if (pos + 46 > room) break;
+        const BYTE* e = list + pos;
+        if (u32(e) != 0x02014b50) break;
+        const WORD flags = u16(e + 8), nameLength = u16(e + 28), extraLength = u16(e + 30);
+        ULONGLONG packed = u32(e + 20), size = u32(e + 24);
+        if (pos + 46 + nameLength + extraLength > room) break;
+        const BYTE* name = e + 46;
+        const BYTE* extra = name + nameLength;
+        for (WORD x = 0; extra && x + 4 <= extraLength;) {   // Zip64: sizes that do not fit in 32 bits
+            const WORD id = u16(extra + x), length = u16(extra + x + 2);
+            if (id == 1 && x + 4 + length <= extraLength) {
+                WORD used = 0;
+                if (size == 0xFFFFFFFF && used + 8 <= length) size = u64(extra + x + 4 + used), used += 8;
+                if (packed == 0xFFFFFFFF && used + 8 <= length) packed = u64(extra + x + 4 + used);
+            }
+            x += 4 + length;
+        }
+        json += (i ? L"," : L"") + (L"[" + Json(Wide(std::string((const char*)name, nameLength).c_str(), (flags & 0x800) ? CP_UTF8 : 437)) +
+                Format(L",%llu,%llu,%lld,%d,%u]", size, packed, DosTimeMs(u16(e + 14), u16(e + 12)), flags & 1, u16(e + 10)));
+        pos += 46ull + nameLength + extraLength + u16(e + 32);
+    }
+    return Utf8(json + L"]}");
+}
+
+// What is in an archive of another kind (7z, rar, tar, gz, cab, iso, ...): the listing that
+// Windows' own tar.exe (libarchive) prints for it, as JSON {"format":"listing","text":"..."}.
+// The program is only asked to list, is given 20 seconds, and is ended when the view moves on.
+std::string ToolListing(const std::wstring& path, const std::atomic<long>& epoch, long mine) {
+    wchar_t system[MAX_PATH];
+    if (!GetSystemDirectoryW(system, ARRAYSIZE(system))) return "";
+    std::wstring tool = std::wstring(system) + L"\\tar.exe", command = L"\"" + tool + L"\" -tvf \"" + path + L"\"";
+    SECURITY_ATTRIBUTES inherit = {sizeof(inherit), nullptr, TRUE};
+    HANDLE read = nullptr, write = nullptr;
+    if (!CreatePipe(&read, &write, &inherit, 1 << 16)) return "";
+    SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW start = {sizeof(start)};
+    start.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    start.wShowWindow = SW_HIDE;
+    start.hStdInput = start.hStdError = nul;
+    start.hStdOutput = write;
+    PROCESS_INFORMATION process = {};
+    const bool started = CreateProcessW(tool.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, system, &start, &process);
+    CloseHandle(write);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    std::string output;
+    if (started) {
+        const ULONGLONG deadline = GetTickCount64() + 20000;
+        bool ended = false, complete = true;
+        for (char buffer[1 << 15];;) {
+            DWORD available = 0, got = 0;
+            if (!PeekNamedPipe(read, nullptr, 0, nullptr, &available, nullptr)) break;   // the program closed its end
+            if (available) {
+                if (!ReadFile(read, buffer, sizeof(buffer), &got, nullptr) || !got) break;
+                output.append(buffer, got);
+            } else if (ended) {
+                break;
+            } else {
+                ended = WaitForSingleObject(process.hProcess, 20) == WAIT_OBJECT_0;
+            }
+            if (output.size() > (32u << 20) || GetTickCount64() > deadline || epoch.load() != mine) {
+                complete = false;
+                break;
+            }
+        }
+        DWORD code = 1;
+        if (!complete) TerminateProcess(process.hProcess, 1);
+        WaitForSingleObject(process.hProcess, 2000);
+        GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        if (code != 0 && output.empty()) complete = false;
+        if (!complete && epoch.load() != mine) output.clear();
+        if (code != 0 && output.empty()) {
+            CloseHandle(read);
+            return "";
+        }
+    }
+    CloseHandle(read);
+    if (!started) return "";
+    // The names are in UTF-8, or else in the system's code page.
+    std::wstring text;
+    if (int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, output.data(), (int)output.size(), nullptr, 0)) {
+        text.resize(n);
+        MultiByteToWideChar(CP_UTF8, 0, output.data(), (int)output.size(), text.data(), n);
+    } else {
+        text = Wide(output.c_str(), CP_ACP);
+    }
+    return Utf8(L"{\"format\":\"listing\",\"text\":" + Json(text) + L"}");
+}
+
+bool IsZipArchive(const wchar_t* path);
+
 // --- answering requests ----------------------------------------------------------
 
 void Respond(ICoreWebView2Environment* env, ICoreWebView2WebResourceRequestedEventArgs* args, IStream* body, const wchar_t* type) {
@@ -607,6 +845,14 @@ DWORD WINAPI JobThread(void* param) {
         ConvertToPng(job->target.path, job->body);
     else if (job->target.route == L"thumb")
         Thumbnail(job->target.path, job->body);
+    else if (job->target.route == L"icon")
+        Thumbnail(job->target.path, job->body, true);
+    else if (job->target.route == L"pe")
+        job->body = ProgramInfo(job->target.path);
+    else if (job->target.route == L"archive") {
+        if (IsZipArchive(job->target.path.c_str())) job->body = ZipListing(job->target.path);
+        if (job->body.empty()) job->body = ToolListing(job->target.path, *job->epoch, job->mine);
+    }
     else if (job->target.route == L"media")
         job->body = MediaInfo(job->target.path);
     else if (job->target.route == L"list")
@@ -621,7 +867,7 @@ DWORD WINAPI JobThread(void* param) {
 void FinishJob(Job* job) {
     ComPtr<IStream> body;
     if (!job->body.empty()) body.Attach(SHCreateMemStream((const BYTE*)job->body.data(), (UINT)job->body.size()));
-    bool png = job->target.route == L"png" || job->target.route == L"thumb";
+    bool png = job->target.route == L"png" || job->target.route == L"thumb" || job->target.route == L"icon";
     Respond(job->env.Get(), job->args.Get(), body.Get(), png ? L"image/png" : L"application/json");
     if (job->deferral) job->deferral->Complete();
     delete job;
@@ -634,7 +880,7 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
     Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
 
-    if (target.route == L"png" || target.route == L"list" || target.route == L"totals" || target.route == L"media" || target.route == L"thumb") {
+    if (target.route != L"app" && target.route != L"file" && target.route != L"info" && !target.path.empty()) {   // all that can take long
         Job* job = new Job{target, v.epoch, v.epoch->load(), {}, v.env, args, nullptr};
         HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, JobThread, job, 0, nullptr) : nullptr;
         if (thread)
@@ -1091,6 +1337,17 @@ bool IsOtherVideo(const wchar_t* path) {
     return HasExtension(path, {L".avi", L".wmv", L".mpg", L".mpeg"});
 }
 
+// Program files: applications, libraries, drivers, and Total Commander's own plugins.
+bool IsProgram(const wchar_t* path) {
+    return HasExtension(path, {L".exe", L".dll", L".sys", L".ocx", L".cpl", L".scr", L".drv", L".efi", L".mui", L".ax", L".pyd", L".node", L".com",
+                               L".wlx", L".wlx64", L".wcx", L".wcx64", L".wfx", L".wfx64", L".wdx", L".wdx64"});
+}
+
+// Archives that are zip files, whatever they are called.
+bool IsZipArchive(const wchar_t* path) {
+    return HasExtension(path, {L".zip", L".cbz", L".jar", L".apk", L".epub", L".whl", L".nupkg", L".vsix", L".xpi", L".war", L".aar", L".kmz", L".ipa"});
+}
+
 // For its ".." entry Total Commander hands over "<folder>\..\": that stands for the folder
 // the panel is in (what is shown is where one is), not for its parent.
 std::wstring RequestedPath(const wchar_t* file) {
@@ -1134,6 +1391,14 @@ bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
     if (HasExtension(path, {L".docx", L".docm", L".xlsx", L".xlsm", L".pptx", L".odt", L".ods"}))
         return starts("PK\3\4", 4) && *fileSize <= G().cfg.maxImageBytes;
     if (HasExtension(path, {L".rtf"}) && starts("{\\rtf", 5)) return *fileSize <= G().cfg.maxImageBytes;
+    // 3D models (read by the page), programs, and archives (listed by the plugin).
+    if (HasExtension(path, {L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf"}))
+        return n > 0 && *fileSize <= G().cfg.maxImageBytes;
+    if (IsProgram(path)) return starts("MZ", 2);
+    if (IsZipArchive(path)) return starts("PK\3\4", 4) || starts("PK\5\6", 4);
+    if (HasExtension(path, {L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".tbz2", L".xz", L".txz", L".zst", L".cab", L".iso",
+                            L".cbr", L".cb7", L".cpio", L".lzh"}))
+        return n > 0;
     if (HasExtension(path, {L".ttf", L".otf", L".woff", L".woff2"}))
         return (starts("\0\1\0\0", 4) || starts("OTTO", 4) || starts("true", 4) || starts("wOFF", 4) || starts("wOF2", 4)) &&
                *fileSize <= G().cfg.maxImageBytes;
@@ -1238,17 +1503,12 @@ EXPORT void __stdcall ListCloseWindow(HWND listWin) {
 }
 
 EXPORT void __stdcall ListGetDetectString(char* detectString, int maxlen) {
-    // MULTIMEDIA: ask this plugin before Total Commander's own media handling, which otherwise
-    // claims .ts and .mts (TypeScript here, but also video formats; those are binary and declined).
-    // EXT="": folders (TC gives them no extension, whatever their name) and files without one.
-    std::string s = "MULTIMEDIA & (FORCE | EXT=\"\"";
-    for (const char* ext : kExtensions) {
-        std::string term = std::string("|EXT=\"") + ext + "\"";   // no spaces: the string may be 2 KB at most
-        if ((int)(s.size() + term.size() + 1) >= maxlen) break;   // never hand TC half a term
-        s += term;
-    }
-    s += ")";
-    lstrcpynA(detectString, s.c_str(), maxlen);
+    // Total Commander is to ask this plugin for every file and folder: what it cannot show it
+    // declines (see Acceptable), which costs one look at the start of the file. A list of
+    // extensions, as it used to be, no longer fits into the 2 KB a detect string may have.
+    // MULTIMEDIA: also ask before Total Commander's own media handling (pictures, sound, video,
+    // and .ts / .mts, which are TypeScript here).
+    lstrcpynA(detectString, "MULTIMEDIA", maxlen);
 }
 
 EXPORT int __stdcall ListSearchTextW(HWND listWin, WCHAR* text, int params) {

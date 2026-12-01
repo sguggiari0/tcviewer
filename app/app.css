@@ -211,3 +211,40 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 /* --- Word files as rendered by docx-preview: its pages on the view's background --------- */
 #office .rendition .docx-wrapper { background: none; padding: 0; }
 #office .rendition .docx-wrapper > section.docx { margin-bottom: 16px; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); max-width: 100%; box-sizing: border-box; color: #000; user-select: text; }
+
+/* --- 3D models: the canvas fills the view ----------------------------------------------- */
+#model { overflow: hidden; outline: none; cursor: grab; }
+#model:active { cursor: grabbing; }
+#model canvas { display: block; outline: none; }
+
+/* --- programs: icon, names, and what the file says about itself ------------------------- */
+#program { overflow: auto; outline: none; padding: 18px 20px 30px; box-sizing: border-box; font: 9pt "Segoe UI", system-ui, sans-serif; user-select: text; }
+#program .pg-head { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; min-height: 64px; }
+#program .pg-head img { flex: none; width: 64px; height: 64px; object-fit: contain; }
+#program .pg-title { font-size: 15pt; overflow-wrap: anywhere; }
+#program .pg-sub { margin-top: 3px; color: var(--dim); }
+#program .pg-sub:empty { display: none; }
+#program .pg-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0; max-width: 820px; }
+#program .pg-facts dt { color: var(--dim); }
+#program .pg-facts dd { margin: 0; overflow-wrap: anywhere; }
+#program .pg-heading { margin: 20px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--dim); }
+#program .pg-list { display: flex; flex-wrap: wrap; gap: 4px 6px; font: var(--font-px) var(--mono); }
+#program .pg-list span { padding: 1px 7px; border-radius: 3px; background: var(--panel); }
+
+/* --- archives: a summary, and below it the entries (as the folder view, in greys) ------- */
+#archive { display: flex; flex-direction: column; outline: none; font: 9pt "Segoe UI", system-ui, sans-serif; }
+#ar-head { flex: none; padding: 14px 18px 12px; }
+#ar-name { font-size: 15pt; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ar-path { margin: 2px 0 10px; color: var(--dim); overflow-wrap: anywhere; user-select: text; }
+#ar-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0; }
+#ar-facts dt { color: var(--dim); }
+#ar-facts dd { margin: 0; user-select: text; overflow-wrap: anywhere; }
+#ar-grid { flex: 1; min-height: 0; border-top: 1px solid var(--border); }
+#archive .tabulator { font: 9pt "Segoe UI", system-ui, sans-serif; }
+#archive .tabulator .tabulator-row .tabulator-cell { padding: 4px 8px; border-right: 0; }
+#archive .tabulator .tabulator-header .tabulator-col { border-right: 0; }
+#archive .fd-dir::before { filter: grayscale(1); }
+#main #archive .tabulator .tabulator-col[aria-sort="ascending"] .tabulator-arrow { border-bottom-color: var(--fg) !important; }
+#main #archive .tabulator .tabulator-col[aria-sort="descending"] .tabulator-arrow { border-top-color: var(--fg) !important; }
+#main #archive .tabulator .tabulator-row.tabulator-selected, #main #archive .tabulator .tabulator-row.tabulator-selected:hover { background: color-mix(in srgb, var(--fg) 18%, var(--bg)); }
+#archive .tabulator .tabulator-cell[tabulator-field="ext"], #archive .tabulator .tabulator-cell[tabulator-field="ratio"] { color: var(--dim); }

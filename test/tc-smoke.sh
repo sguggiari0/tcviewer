@@ -7,8 +7,8 @@
 # the file to the plugin, the WebView2 works inside TC, and forwarded keys reach TC.
 #
 #   1. a sample, with a fresh configuration: TC asks the plugin for its detect string
-#   2. a file with the last extension of that string, now read back from TC's ini: shows
-#      that TC took the whole string and still parses it after caching
+#   2. a file with an extension nobody knows, with the detect string now read back from TC's
+#      ini: shows that TC cached the string and asks the plugin for any file
 #
 # Your own Total Commander configuration is not touched.
 set -u
@@ -54,11 +54,10 @@ view() {   # view <windows path>
 view "$R\\test\\samples\\inventory.py"
 
 detect=$(grep '^0_detect=' build/tc/wincmd.ini)
-last=$(echo "$detect" | grep -o 'EXT="[A-Z0-9]*"' | tail -1 | sed 's/EXT="//; s/"//')
-echo "detect string cached by TC: ${#detect} chars, $(echo "$detect" | grep -o 'EXT=' | wc -l) extensions, last one $last"
-if [ -n "$last" ]; then
-    echo "a file with the last extension of the detect string" > "build/tc/last.$last"
-    view "$R\\build\\tc\\last.$last"
+echo "detect string cached by TC: ${detect#0_detect=}"
+if [ "${detect#0_detect=}" = '"MULTIMEDIA"' ]; then
+    echo "a text file with an extension of its own" > build/tc/notes.someext
+    view "$R\build\tc\notes.someext"
 else
     failed=1
 fi

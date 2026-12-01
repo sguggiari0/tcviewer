@@ -6,6 +6,8 @@
 # The configuration is a copy of the user's (wincmd.ini and the files next to it), so that
 # the instance looks exactly like theirs: colours, fonts, layout, view modes. Changed in the copy:
 #   - the built plugin is the only lister plugin, and its detect string is asked for anew
+#   - QuickViewUnzipReadMe=0, as the README recommends: on an archive, Quick View then asks the
+#     plugin about the archive instead of unpacking a file from it
 #   - no saved tabs, and every reference into the real configuration folder points to the copy
 #     (wincmd.ini can redirect sections to other files, e.g. the directory history)
 # Not copied: the licence key, FTP and cloud settings. The real configuration is only read; the
@@ -43,10 +45,12 @@ if [ -f "$USER_CONFIG/wincmd.ini" ]; then
         }
         skip { next }
         /^ThumbsLocation=/ { next }
+        /^QuickViewUnzipReadMe=/ { next }   # set below: Quick View is to show an archive itself, not a file out of it
         dark != "" && section == "[Configuration]" && /^DarkMode=/ { print "DarkMode=" dark; next }
         {   # references to files in the real configuration folder now mean the copies
             while ((at = index(tolower($0), there)) > 0) $0 = substr($0, 1, at - 1) here substr($0, at + length(there))
             print
+            if ($0 == "[Configuration]") print "QuickViewUnzipReadMe=0"
         }' "$USER_CONFIG/wincmd.ini" > build/tc/wincmd.ini
     if grep -qaiF "$(cygpath -w "$USER_CONFIG")" build/tc/wincmd.ini || ! grep -qaF "0=$R\\build\\tcplugin\\$PLUGIN" build/tc/wincmd.ini; then
         echo "tc-config.sh: the copied wincmd.ini is not safe to use (it still refers to the real configuration folder, or lacks the plugin). Not starting Total Commander." >&2

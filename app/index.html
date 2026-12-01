@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- Viewed files are untrusted: only the app's own scripts may run, whatever a file contains. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' https://*.drive.tcv.example; frame-src 'self' https://*.drive.tcv.example">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://tcv.example/app/; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' blob: data:; media-src 'self' https://*.drive.tcv.example; frame-src 'self' https://*.drive.tcv.example">
 <title>TCViewer</title>
 <link rel="stylesheet" href="vendor/tabulator/tabulator_simple.min.css">
 <link rel="stylesheet" id="markdown-css" href="vendor/github-markdown-css/github-markdown-dark.css">
@@ -45,6 +45,16 @@
   <div id="document" hidden></div>
   <div id="office" tabindex="-1" hidden></div>
   <div id="font" tabindex="-1" hidden></div>
+  <div id="model" tabindex="-1" hidden></div>
+  <div id="program" tabindex="-1" hidden></div>
+  <div id="archive" tabindex="-1" hidden>
+    <div id="ar-head">
+      <div id="ar-name"></div>
+      <div id="ar-path"></div>
+      <dl id="ar-facts"></dl>
+    </div>
+    <div id="ar-grid"></div>
+  </div>
   <div id="message" hidden></div>
 </div>
 <div id="status">

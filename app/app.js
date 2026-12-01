@@ -19,7 +19,7 @@ window.addEventListener('error', e => post(`log:error: ${e.message} (${e.filenam
 window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason && e.reason.stack || e.reason}`));
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
-const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview' };
+const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview', model: 'Model' };
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
@@ -31,11 +31,15 @@ const kindOf = ext =>
     /^(xlsx|xlsm|ods)$/.test(ext) ? 'sheets' :
     /^(ttf|otf|woff2?)$/.test(ext) ? 'font' :
     /^(avi|wmv|mpe?g)$/.test(ext) ? 'still' :
+    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds)$/.test(ext) ? 'model' :
+    /^(exe|dll|sys|ocx|cpl|scr|drv|efi|mui|ax|pyd|node|com|w[lcfd]x(64)?)$/.test(ext) ? 'program' :
+    /^(zip|cbz|jar|apk|epub|whl|nupkg|vsix|xpi|war|aar|kmz|ipa|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|zst|cab|iso|cbr|cb7|cpio|lzh)$/.test(ext) ? 'archive' :
     /^(mp3|wav|flac|ogg|oga|opus|m4a|aac|weba)$/.test(ext) ? 'audio' :
     /^(mp4|m4v|webm|mov|mkv|ogv)$/.test(ext) ? 'video' :
     /^(png|apng|jpe?g|jfif|gif|bmp|ico|webp|avif|svg|tiff?|heic|heif|jxr|wdp|psd|psb)$/.test(ext) ? 'image' : 'code';
-// The raw text is on offer for every formatted kind that is text: of the images, only SVG.
-const hasRawView = () => state.kind in FORMATTED && (state.kind !== 'image' || state.ext === 'svg');
+// The raw text is on offer for every formatted kind that is text: of the images, only SVG; of
+// the 3D models, those in a text format.
+const hasRawView = () => state.kind in FORMATTED && (state.kind !== 'image' || state.ext === 'svg') && (state.kind !== 'model' || /^(obj|dae|gltf)$/.test(state.ext));
 
 // Extensions Ace's own list does not know or gets wrong (.fs is Forth there, .conf
 // Cuttlefish), and fence names used in Markdown.
@@ -60,7 +64,7 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | folder | media | document | office | font | message
+    pane: '',        // editor | preview | table | image | folder | media | document | office | font | model | program | archive | message
     sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
     sheet: 0,
     autoplay: false,
@@ -865,6 +869,287 @@ function showDocument() {
     $('document').replaceChildren(frame);   // the document loads in its own time
 }
 
+// --- 3D models ------------------------------------------------------------------
+
+const MODEL_FORMATS = { obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio' };
+// The scripts of three.js a format needs, besides three.js itself and the orbit controls.
+const MODEL_SCRIPTS = { obj: ['OBJLoader', 'MTLLoader'], stl: ['STLLoader'], ply: ['PLYLoader'], gltf: ['GLTFLoader'], glb: ['GLTFLoader'],
+    fbx: ['fflate.min', 'NURBSUtils', 'NURBSCurve', 'FBXLoader'], dae: ['ColladaLoader'], '3mf': ['fflate.min', '3MFLoader'], '3ds': ['TDSLoader'] };
+const MODEL_Z_UP = /^(stl|ply|3mf)$/;   // formats in which "up" is usually the z axis
+let model = null;        // the scene on screen: { renderer, scene, camera, controls, draw }
+
+function closeModel() {
+    if (!model) return;
+    model.observer.disconnect();
+    model.controls.dispose();
+    if (model.scene.environment) model.scene.environment.dispose();
+    model.scene.traverse(node => {
+        if (node.geometry) node.geometry.dispose();
+        for (const material of [].concat(node.material || [])) {
+            for (const value of Object.values(material)) if (value && value.isTexture) value.dispose();
+            material.dispose();
+        }
+    });
+    model.renderer.dispose();
+    model.renderer.forceContextLoss();
+    model.renderer.domElement.remove();
+    model = null;
+}
+
+// A model is loaded by three.js and shown lit from the camera, on a grid at its base. It can
+// be turned (drag), moved (right button, or Ctrl / Shift and drag) and zoomed (wheel); Home
+// brings back the first view. Files it refers to (materials, textures, buffers) are taken
+// from where the model says they are, relative to its folder.
+async function showModel() {
+    const turn = renders, ext = state.ext;
+    for (const name of ['three.min', 'OrbitControls', 'RoomEnvironment', ...MODEL_SCRIPTS[ext]]) await loadScript(`vendor/three/${name}.js`);
+    if (turn !== renders) return;
+    const url = fileUrl(state.path) + '?' + state.id, folder = url.slice(0, url.lastIndexOf('/') + 1);
+    const manager = new THREE.LoadingManager();
+    const load = (loader, from = url) => new Promise((resolve, reject) => loader.load(from, resolve, undefined, () => reject(new Error('cannot read the model'))));
+    const plain = () => new THREE.MeshStandardMaterial({ color: 0x8f959e, roughness: 0.7, metalness: 0.05 });
+    let object;
+    if (ext === 'obj') {
+        const loader = new THREE.OBJLoader(manager);
+        await loadText();   // names the material library, if it has one
+        const library = turn === renders && /^mtllib[ \t]+(.+?)\s*$/m.exec(state.text);
+        if (library) await load(new THREE.MTLLoader(manager), folder + encodeURIComponent(library[1])).then(materials => { materials.preload(); loader.setMaterials(materials); }, () => {});
+        object = await load(loader);
+    } else if (ext === 'stl' || ext === 'ply') {
+        const geometry = await load(ext === 'stl' ? new THREE.STLLoader(manager) : new THREE.PLYLoader(manager));
+        if (!geometry.attributes.normal) geometry.computeVertexNormals();
+        const material = plain();
+        if (geometry.attributes.color) Object.assign(material, { vertexColors: true, color: new THREE.Color(0xffffff) });
+        object = geometry.index || ext === 'stl' ? new THREE.Mesh(geometry, material) :
+            new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: !!geometry.attributes.color, color: 0xb4b8c0 }));
+    } else if (ext === 'gltf' || ext === 'glb') {
+        object = (await load(new THREE.GLTFLoader(manager))).scene;
+    } else if (ext === 'dae') {
+        object = (await load(new THREE.ColladaLoader(manager))).scene;
+    } else {
+        object = await load(ext === 'fbx' ? new THREE.FBXLoader(manager) : ext === '3mf' ? new THREE.ThreeMFLoader(manager) : new THREE.TDSLoader(manager));
+    }
+    if (turn !== renders) return;
+    if (MODEL_Z_UP.test(ext)) object.rotation.x = -Math.PI / 2;
+    object.updateMatrixWorld(true);
+
+    // What there is: meshes, triangles, vertices, and the size of it all.
+    let meshes = 0, triangles = 0, vertices = 0;
+    object.traverse(node => {
+        if (!node.geometry || !node.geometry.attributes.position) return;
+        meshes++;
+        vertices += node.geometry.attributes.position.count;
+        if (node.isMesh) triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
+        if (node.isMesh && !node.material) node.material = plain();
+    });
+    const box = new THREE.Box3().setFromObject(object);
+    if (!meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
+    const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()), radius = Math.max(size.length() / 2, 1e-6);
+
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, radius / 100, radius * 200);
+    const lamp = new THREE.DirectionalLight(0xffffff, 0.55);   // shines from the camera, a little from the side
+    lamp.position.set(0.4, 0.6, 1);
+    camera.add(lamp);
+    const grid = new THREE.GridHelper(radius * 4, 20, 0x808080, 0x808080);
+    grid.position.set(center.x, box.min.y, center.z);
+    Object.assign(grid.material, { transparent: true, opacity: 0.22 });
+    scene.add(object, camera, grid);
+    // The first view: from the front right, a little from above, as far away as it takes for
+    // the whole model to be in the picture, whatever the shape of the window.
+    let moved = false;
+    const frame = () => {
+        const half = THREE.MathUtils.degToRad(camera.fov) / 2, narrow = Math.min(half, Math.atan(Math.tan(half) * camera.aspect));
+        camera.position.copy(center).add(new THREE.Vector3(0.9, 0.55, 1).normalize().multiplyScalar(radius / Math.sin(narrow)));
+    };
+
+    closeModel();
+    show('model');
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+    // Light from all around (a plain room), which is also what shiny materials reflect.
+    const room = new THREE.PMREMGenerator(renderer);
+    scene.environment = room.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+    room.dispose();
+    $('model').replaceChildren(renderer.domElement);
+    const controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.copy(center);
+    controls.update();
+    controls.saveState();
+    // Drawn when something changed (the view, the window, a texture that arrived), not all the time.
+    let pending = 0;
+    const draw = () => { pending = pending || requestAnimationFrame(() => { pending = 0; if (model && model.renderer === renderer) renderer.render(scene, camera); }); };
+    const fit = () => {
+        const width = $('model').clientWidth, height = $('model').clientHeight;
+        if (!width || !height) return;
+        renderer.setSize(width, height);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        if (!moved) {   // until the model has been turned by hand, keep all of it in view
+            frame();
+            controls.update();
+            controls.saveState();
+        }
+        draw();
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe($('model'));
+    controls.addEventListener('change', draw);
+    controls.addEventListener('start', () => { moved = true; });
+    manager.onLoad = draw;
+    for (const delay of [200, 800, 2500]) setTimeout(draw, delay);   // textures decoded after the model was handed over
+    model = { renderer, scene, camera, controls, draw, observer };
+    fit();
+    const round = n => +n.toPrecision(3);
+    state.info = [plural(meshes, 'object'), triangles && plural(Math.round(triangles), 'triangle'), plural(vertices, 'vertex').replace('vertexs', 'vertices'),
+        `${round(size.x)} × ${round(size.y)} × ${round(size.z)}`].filter(Boolean).join(', ');
+}
+
+// --- programs (exe, dll, ...) ---------------------------------------------------
+
+const MACHINES = { 0x8664: 'x64', 0x14c: 'x86', 0xAA64: 'ARM64', 0x1c0: 'ARM', 0x1c4: 'ARM', 0x200: 'Itanium' };
+const SUBSYSTEMS = { 1: 'driver', 2: 'Windows program', 3: 'console program', 9: 'Windows CE program', 10: 'EFI program', 11: 'EFI driver', 12: 'EFI driver', 16: 'boot program' };
+const factList = (className, entries) => {
+    const dl = Object.assign(document.createElement('dl'), { className });
+    for (const [label, value] of entries) if (value) dl.append(Object.assign(document.createElement('dt'), { textContent: label }), Object.assign(document.createElement('dd'), { textContent: value }));
+    return dl;
+};
+
+// A program file (application, library, driver) is shown by what it says about itself: its
+// icon, its version resource, and what its header tells (see /pe/ in tcviewer.cpp).
+async function showProgram() {
+    const turn = renders, local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+    const response = await fetch('/pe/' + local);
+    if (!response.ok) throw new Error('not a program file');
+    const info = await response.json(), version = info.version || {};
+    if (turn !== renders) return;
+    const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
+    const kind = info.dll ? 'library' : SUBSYSTEMS[info.subsystem] || 'program';
+    const head = make('div', 'pg-head'), icon = new Image(), titles = make('div', '');
+    icon.src = '/icon/' + local;
+    icon.alt = '';
+    titles.append(make('div', 'pg-title', version.FileDescription || version.ProductName || state.name),
+        make('div', 'pg-sub', [version.ProductName !== version.FileDescription && version.ProductName, version.CompanyName].filter(Boolean).join('  ·  ')));
+    head.append(icon, titles);
+    const facts = factList('pg-facts', [
+        ['Version', version.FileVersion || version.number], ['Product version', version.ProductVersion !== version.FileVersion && version.ProductVersion],
+        ['Copyright', version.LegalCopyright], ['Trademarks', version.LegalTrademarks], ['Original name', version.OriginalFilename !== state.name && version.OriginalFilename],
+        ['Comments', version.Comments],
+        ['Kind', `${info.bits}-bit ${kind} for ${MACHINES[info.machine] || 'machine 0x' + info.machine.toString(16)}${info.managed ? ', .NET' : ''}`],
+        ['Signature', info.signed ? 'carries a digital signature (not verified here)' : ''],
+        ['Exports', info.exports ? plural(info.exports, 'function') : ''],
+    ]);
+    const imports = make('div', 'pg-list');
+    for (const name of info.imports) imports.append(make('span', '', name));
+    const sections = make('div', 'pg-list');
+    for (const section of info.sections) sections.append(make('span', '', `${section.name} ${formatSize(section.size)}`));
+    $('program').replaceChildren(head, facts,
+        ...(info.imports.length ? [make('div', 'pg-heading', `Uses ${plural(info.imports.length, 'library').replace('librarys', 'libraries')}`), imports] : []),
+        ...(info.sections.length ? [make('div', 'pg-heading', `${plural(info.sections.length, 'section')}`), sections] : []));
+    state.programKind = info.dll ? 'Library' : info.subsystem === 1 ? 'Driver' : 'Application';
+    state.info = [version.FileVersion || version.number, `${info.bits}-bit ${MACHINES[info.machine] || ''}`.trim()].filter(Boolean).join(', ');
+    show('program');
+    $('program').scrollTop = 0;
+}
+
+// --- archives ---------------------------------------------------------------------
+
+const ARCHIVE_FORMATS = { zip: 'ZIP archive', cbz: 'Comic book (ZIP)', jar: 'Java archive (ZIP)', apk: 'Android package (ZIP)', epub: 'EPUB (ZIP)', '7z': '7-Zip archive', rar: 'RAR archive',
+    tar: 'tar archive', gz: 'gzip', tgz: 'tar archive, gzip', bz2: 'bzip2', tbz2: 'tar archive, bzip2', xz: 'xz', txz: 'tar archive, xz', zst: 'Zstandard', cab: 'Cabinet', iso: 'Disc image' };
+const ZIP_METHODS = { 0: 'stored', 8: 'deflate', 9: 'deflate64', 12: 'bzip2', 14: 'LZMA', 93: 'Zstandard', 95: 'xz', 98: 'PPMd', 99: 'AES' };
+let archiveTable = null;
+
+function closeArchive() {
+    if (archiveTable) archiveTable.destroy();
+    archiveTable = null;
+}
+
+// The lines tar prints for an archive ("-rw-r--r--  0 user group  1234 Dec 01 13:27 dir/name"), as entries.
+function parseListing(text) {
+    const entries = [];
+    for (const line of text.split(/\r?\n/)) {
+        const m = /^(\S{10})\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+(\w{3}\s+\d{1,2}\s+[\d:]+)\s(.*)$/.exec(line);
+        if (!m) continue;
+        const dir = m[1][0] === 'd', name = m[6].replace(/ -> .*$/, '').replace(/\/$/, '');
+        if (name && name !== '.') entries.push({ name, dir, size: dir ? null : Number(m[4]), packed: null, when: m[5].replace(/\s+/g, ' '), encrypted: false });
+    }
+    return entries;
+}
+
+// An archive is shown by what is in it: how much, how well packed, and the list of its
+// entries. A zip file's directory is read by the plugin; other formats are listed by the
+// tar program that comes with Windows (see /archive/ in tcviewer.cpp).
+async function showArchive() {
+    const turn = renders;
+    await loadScript('vendor/tabulator/tabulator.min.js');
+    const response = await fetch('/archive/' + fileUrl(state.path).slice('/file/'.length) + '?' + state.id);
+    if (!response.ok) throw new Error('cannot read the archive');
+    const listing = await response.json();
+    if (turn !== renders) return;
+    const zip = listing.format === 'zip';
+    const entries = zip ? listing.entries.map(([name, size, packed, modified, encrypted, method]) => {
+        const dir = name.endsWith('/');
+        return { name: name.replace(/\/$/, ''), dir, size: dir ? null : size, packed: dir ? null : packed, modified, encrypted: !!encrypted, method };
+    }) : parseListing(listing.text);
+    const files = entries.filter(entry => !entry.dir), folders = new Set();
+    for (const entry of entries) {   // folders are entries of their own, or only part of a path
+        const parts = entry.name.split('/');
+        for (let i = 1; i < parts.length + (entry.dir ? 1 : 0); i++) folders.add(parts.slice(0, i).join('/'));
+    }
+    const total = files.reduce((sum, entry) => sum + entry.size, 0), encrypted = files.filter(entry => entry.encrypted).length;
+    const methods = zip ? [...new Set(files.map(entry => ZIP_METHODS[entry.method] || 'method ' + entry.method))].join(', ') : '';
+    const listed = zip && listing.count > entries.length ? ` (the first ${entries.length.toLocaleString('en-US')} of ${listing.count.toLocaleString('en-US')} entries)` : '';
+    const largest = files.reduce((max, entry) => Math.max(max, entry.size), 0);
+    const rows = entries.map((entry, id) => ({ id, ...entry, ext: entry.dir || !/[^./]\.[^./]+$/.test(entry.name) ? '' : entry.name.slice(entry.name.lastIndexOf('.') + 1).toLowerCase(),
+        share: entry.size || 0, ratio: entry.size ? entry.packed / entry.size : null }));
+
+    $('ar-name').textContent = state.name;
+    $('ar-path').textContent = state.path;
+    $('ar-facts').replaceChildren(...factList('', [
+        ['Format', (ARCHIVE_FORMATS[state.ext] || state.ext.toUpperCase() + ' archive') + (methods ? ` (${methods})` : '')],
+        ['Contains', `${plural(files.length, 'file')}, ${plural(folders.size, 'folder')}${listed}`],
+        ['Unpacked', formatSize(total) + (total >= 1024 ? ` (${total.toLocaleString('en-US')} bytes)` : '')],
+        ['Packed', `${formatSize(state.size)}${total ? `, ${Math.round(state.size / total * 100)} % of the unpacked size` : ''}`],
+        ['Protected', encrypted ? `${plural(encrypted, 'file')} encrypted with a password` : ''],
+        ['Comment', listing.comment],
+    ]).children);
+    closeArchive();
+    show('archive');   // Tabulator measures its container, so that has to be visible first
+    const number = { hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', sorterParams: { alignEmptyValues: 'bottom' } };
+    archiveTable = new Tabulator($('ar-grid'), {
+        data: rows,
+        index: 'id',
+        height: '100%',
+        layout: 'fitColumns',
+        placeholder: 'This archive is empty',
+        selectableRows: 1,
+        columnDefaults: { headerSortTristate: true },
+        columns: [
+            {
+                title: 'Name', field: 'name', widthGrow: 3, minWidth: 120,
+                formatter: cell => {
+                    const row = cell.getData(), span = document.createElement('span');
+                    span.className = row.dir ? 'fd-dir' : 'fd-file';
+                    span.textContent = row.name + (row.encrypted ? '  (encrypted)' : '');
+                    return span;
+                },
+                sorter: (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+            },
+            { title: 'Ext', field: 'ext', width: 56, sorter: 'string', sorterParams: { alignEmptyValues: 'bottom' } },
+            { title: 'Size', field: 'size', width: 84, ...number, formatter: cell => cell.getValue() == null ? '' : formatSize(cell.getValue()) },
+            { title: '', field: 'share', width: 60, headerSort: false, formatter: 'progress', formatterParams: { min: 0, max: largest || 1, color: 'color-mix(in srgb, var(--fg) 30%, transparent)' } },
+            ...(zip ? [
+                { title: 'Packed', field: 'packed', width: 84, ...number, formatter: cell => cell.getValue() == null ? '' : formatSize(cell.getValue()) },
+                { title: 'Ratio', field: 'ratio', width: 58, ...number, formatter: cell => cell.getValue() == null ? '' : Math.round(cell.getValue() * 100) + ' %' },
+                { title: 'Modified', field: 'modified', width: 132, sorter: 'number', formatter: cell => formatDate(cell.getValue()) },
+            ] : [{ title: 'Modified', field: 'when', width: 150, headerSort: false }]),
+        ],
+    });
+    const built = archiveTable;
+    built.on('tableBuilt', () => { if (archiveTable === built) built.redraw(true); });   // now that the summary above it has its height
+    state.info = `${plural(files.length, 'file')}, ${plural(folders.size, 'folder')}, ${formatSize(total)} unpacked`;
+}
+
 // --- office documents and fonts ------------------------------------------------
 
 const OFFICE_FORMATS = { docx: 'Word', docm: 'Word', odt: 'OpenDocument Text', pptx: 'PowerPoint', xlsx: 'Excel', xlsm: 'Excel', ods: 'OpenDocument Spreadsheet', rtf: 'Rich Text' };
@@ -1115,7 +1400,10 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'message']) $(id).hidden = id !== pane;
+    if (pane !== 'model') closeModel();
+    if (pane !== 'archive') closeArchive();
+    if (pane !== 'program') $('program').replaceChildren();
     if (pane !== 'office') closeOffice();
     if (pane !== 'font') closeFont();
     if (pane !== 'table') closeTable();
@@ -1125,7 +1413,7 @@ function show(pane) {
     if (pane !== 'media') closeMedia();
     if (pane !== 'document') closeDocument();
     if (pane === 'editor') editor.focus();
-    if (['preview', 'image', 'folder', 'media', 'office', 'font'].includes(pane)) $(pane).focus({ preventScroll: true });
+    if (['preview', 'image', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive'].includes(pane)) $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -1177,6 +1465,12 @@ async function render() {
             await showMedia();
         } else if (state.kind === 'still') {
             await showStill();
+        } else if (state.kind === 'program') {
+            await showProgram();
+        } else if (state.kind === 'archive') {
+            await showArchive();
+        } else if (formatted && state.kind === 'model') {
+            await showModel();
         } else if (state.kind === 'font') {
             await showFont();
         } else if (state.kind === 'office' || state.kind === 'sheets' || (formatted && state.kind === 'rtf')) {
@@ -1195,7 +1489,7 @@ async function render() {
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         post('log:' + state.name + ': ' + (e && e.stack || e));
         if (turn !== renders) return;
-        const text = !['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font'].includes(state.kind) && !(state.kind === 'image' && state.ext !== 'svg');
+        const text = hasRawView() || !(state.kind in FORMATTED || ['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive'].includes(state.kind));
         await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
@@ -1267,6 +1561,8 @@ function updateStatus() {
     $('st-lang').textContent = !file ? '' : state.pane === 'folder' ? 'Folder' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
         state.pane === 'media' ? MEDIA_FORMATS[state.ext] || state.ext.toUpperCase() : state.pane === 'document' ? (state.kind === 'pdf' ? 'PDF' : 'HTML') :
         state.pane === 'font' ? state.fontFormat : OFFICE_FORMATS[state.ext] ? OFFICE_FORMATS[state.ext] :
+        state.pane === 'model' ? MODEL_FORMATS[state.ext] : state.pane === 'program' ? state.programKind :
+        state.pane === 'archive' ? ARCHIVE_FORMATS[state.ext] || 'Archive' :
         state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
@@ -1302,8 +1598,8 @@ $('st-zoom').addEventListener('click', () => zoomImage(0));
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => ['preview', 'image', 'office', 'font', 'media'].includes(state.pane) ? $(state.pane) :
-    state.pane === 'table' || state.pane === 'folder' ? $(state.pane).querySelector('.tabulator-tableholder') : null;
+const scroller = () => ['preview', 'image', 'office', 'font', 'media', 'program'].includes(state.pane) ? $(state.pane) :
+    ['table', 'folder', 'archive'].includes(state.pane) ? $(state.pane).querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
     let percent = 100;
@@ -1368,7 +1664,7 @@ function selectedText() {
 function selectAll() {
     if (state.pane === 'editor') editor.selectAll();
     else if (state.pane === 'preview') getSelection().selectAllChildren($('article'));
-    else if (state.pane === 'office' || state.pane === 'font') getSelection().selectAllChildren($(state.pane));
+    else if (['office', 'font', 'program'].includes(state.pane)) getSelection().selectAllChildren($(state.pane));
 }
 
 // --- keyboard and mouse ------------------------------------------------------
@@ -1384,6 +1680,7 @@ window.addEventListener('keydown', e => {
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
     if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
+    if (state.pane === 'model' && model && key === 'home') return model.controls.reset(), done();   // back to the first view
     const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
     if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
     if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();

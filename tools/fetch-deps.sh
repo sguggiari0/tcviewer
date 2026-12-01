@@ -16,6 +16,7 @@ PAPAPARSE_VER=5.7.1
 TABULATOR_VER=6.7.1
 GHMD_VER=5.9.0
 AGPSD_VER=34.2.3
+THREE_VER=0.147.0   # the last release with loaders that are plain scripts (examples/js)
 JSZIP_VER=3.10.2
 DOCX_PREVIEW_VER=0.4.1
 SHEETJS_VER=0.20.3
@@ -113,6 +114,18 @@ fetch xlsx "https://cdn.sheetjs.com/xlsx-$SHEETJS_VER/xlsx-$SHEETJS_VER.tgz" "xl
 mkdir -p "$VENDOR/xlsx"
 cp "$DL/xlsx/x/package/dist/xlsx.mini.min.js" "$DL/xlsx/x/package/LICENSE" "$VENDOR/xlsx/"
 
+# 3D models: three.js with its loaders and orbit controls (fflate is what the FBX and 3MF
+# loaders unpack with).
+npm three "$THREE_VER"
+mkdir -p "$VENDOR/three"
+H="$DL/three/x/package"
+cp "$H/build/three.min.js" "$H/LICENSE" "$H/examples/js/controls/OrbitControls.js" "$H/examples/js/libs/fflate.min.js" "$VENDOR/three/"
+for loader in OBJ MTL STL PLY GLTF FBX Collada 3MF TDS; do
+  cp "$H/examples/js/loaders/${loader}Loader.js" "$VENDOR/three/"
+done
+cp "$H/examples/js/curves/NURBSCurve.js" "$H/examples/js/curves/NURBSUtils.js" "$VENDOR/three/"   # used by the FBX loader
+cp "$H/examples/js/environments/RoomEnvironment.js" "$VENDOR/three/"   # soft light from all around, for shiny materials
+
 cat > "$VENDOR/VERSIONS.txt" <<EOF
 ace-builds $ACE_VER (BSD-3-Clause)
 marked $MARKED_VER (MIT)
@@ -121,6 +134,7 @@ papaparse $PAPAPARSE_VER (MIT)
 tabulator-tables $TABULATOR_VER (MIT)
 github-markdown-css $GHMD_VER (MIT)
 ag-psd $AGPSD_VER (MIT)
+three $THREE_VER (MIT)
 jszip $JSZIP_VER (MIT OR GPL-3.0-or-later)
 docx-preview $DOCX_PREVIEW_VER (Apache-2.0)
 xlsx (SheetJS) $SHEETJS_VER (Apache-2.0)

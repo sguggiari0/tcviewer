@@ -14,8 +14,14 @@
 set -u
 cd "$(dirname "$0")/.."
 . test/tc-config.sh
+. test/expect.sh
 mkdir -p build/tc/files
-cp ${TCV_FILES:-test/preview_samples/text/* test/preview_samples/code/* test/preview_samples/images/* test/preview_samples/audio/* test/preview_samples/video/* test/preview_samples/documents/* test/preview_samples/fonts/* test/preview_samples/archives/*} build/tc/files/
+if [ -n "${TCV_FILES:-}" ]; then
+    cp $TCV_FILES build/tc/files/
+else   # every sample, and a program and archives of other kinds (see expect.sh)
+    cp test/preview_samples/*/* build/tc/files/ 2>/dev/null   # files only: the folders inside are left out
+    make_extras build/tc/files
+fi
 # The plugin's player never starts by itself (and the AVI is shown as a still), so all stays silent.
 # Folders to look at: one with content, and two whose names look like they had an extension.
 mkdir -p build/tc/files/folder/nested build/tc/files/folder.v2 build/tc/files/.dotfolder
@@ -38,14 +44,11 @@ build/tcdrive.exe "$TC" "$TC_ARGS /N /L=\"$R\\build\\tc\\files\" /R=\"$R\\build\
     "size:${TCV_SIZE:-1500,900}" "wait:500" "cmd:2050" "cmd:304" "${args[@]}"
 status=$?
 if [ "${1:-}" = walk ]; then
-    # The plugin must have shown exactly the files whose extension is in its detect string
-    # (as cached by TC in the ini); TC shows the others itself.
-    detect=$(grep -a '^0_detect=' build/tc/wincmd.ini)
+    # Total Commander asks the plugin for everything; it must have shown exactly what it has a
+    # view for (see expect.sh) and left the rest to Total Commander.
     for f in build/tc/files/*; do
         name="${f##*/}"
-        ext=""; case "$name" in *.*) ext="${name##*.}" ;; esac
-        [ -d "$f" ] && ext=""   # for Total Commander a folder has no extension, whatever its name
-        expect=no; echo "$detect" | grep -qi "EXT=\"$ext\"" && expect=yes
+        expect=no; case "$(expected "$f")" in SHOWN*) expect=yes ;; esac
         shown=no; grep -qF " $name shown" build/tc/plugin.log 2>/dev/null && shown=yes
         [ $expect = $shown ] && result=ok || { result=FAIL; status=1; }
         printf '%-4s %-22s %s\n' "$result" "$name" "$([ $shown = yes ] && echo "shown by the plugin" || echo "left to Total Commander")"

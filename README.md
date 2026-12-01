@@ -1,7 +1,8 @@
 # TCViewer
 
-A lister plugin (WLX, 64-bit) for [Total Commander](https://www.ghisler.com/) that shows text
-files the way Sublime Text does, and images, in Lister (F3) and in the Quick View panel (Ctrl+Q):
+A lister plugin (WLX, 64-bit) for [Total Commander](https://www.ghisler.com/) that previews
+files and folders in Lister (F3) and in the Quick View panel (Ctrl+Q): text and code the way
+Sublime Text shows them, and pictures, sound, video, documents, 3D models, programs, archives:
 
 | Files | View |
 |---|---|
@@ -18,6 +19,10 @@ files the way Sublime Text does, and images, in Lister (F3) and in the Quick Vie
 | Office documents (`docx`, `odt`, `rtf`, `pptx`) | Pages with the text, formatting, tables and pictures; slides |
 | Spreadsheets (`xlsx`, `ods`) | Sortable table per sheet |
 | Fonts (`ttf`, `otf`, `woff`, `woff2`) | Specimen set in the font, with its names and glyph count |
+| 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`) | The model, to turn, move and zoom |
+| Programs (`exe`, `dll`, `sys`, Total Commander plugins, …) | Icon, description, version, company, and what the file is |
+| Archives (`zip`, `7z`, `rar`, `tar`, `gz`, `cab`, `iso`, …) | What is in them: totals, and the list of entries |
+| Any other text file | Plain text, same look |
 
 The status bar switches between the formatted and the raw view (remembered per kind of file)
 and shows size, encoding, line endings and language.
@@ -52,8 +57,8 @@ AVI, WMV and MPEG files the engine cannot play. They are shown with a still (the
 Explorer shows for them), their details, and a button that opens them in the program they are
 associated with. The plugin takes them rather than leaving them to Total Commander's own
 player because that player, once on screen, also keeps the files that follow (MP4, MOV, ...)
-to itself without asking the plugins. Remove `AVI`, `WMV`, `MPG` and `MPEG` from the detect
-string to have Total Commander play them again.
+to itself without asking the plugins. To have Total Commander play them again, exclude them in
+the detect string (see Install).
 
 A PDF opens in the browser engine's PDF viewer (pages, zoom, search, text selection). An HTML
 file is shown as the page it is, or as its source. HTML files are not trusted: scripts in them
@@ -74,29 +79,60 @@ A font is shown by a specimen set in it: its name, family, style, version and gl
 sample lines in rising sizes, the common characters, then every character it has a glyph for,
 and at the end the notices stored in the file (designer, foundry, copyright, licence).
 
+A 3D model is loaded by three.js and shown lit, on a grid at its base, with the materials and
+textures it names (taken from next to the file). Drag turns it, the right mouse button (or
+Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first view. The status
+bar counts objects, triangles and vertices and gives the size in the model's units. OBJ,
+Collada and glTF files can also be read as text (**Raw**). Not shown: Blender (`blend`),
+Alembic, STEP, USD, DirectX `x` and X3D files, for which there is no loader (those that are
+text appear as text).
+
+A program file (application, library, driver, plugin) is shown by what it says about itself:
+its icon, description, product, company, version and copyright, whether it is 32 or 64 bit and
+for which processor, whether it carries a digital signature (which is not verified), the
+libraries it uses and its sections.
+
+An archive is shown by what is in it: format, number of files and folders, unpacked and packed
+size, comment, and the sortable list of its entries. The directory of a zip file (also `jar`,
+`apk`, `epub`, `cbz`, …) is read by the plugin, with packed sizes and encryption; other
+formats are listed by the `tar` program that is part of Windows 10 and 11. Nothing is
+unpacked. **In Quick View, Total Commander by default unpacks a readme from an archive and
+shows that instead of asking a plugin.** To see the archive itself there, add
+`QuickViewUnzipReadMe=0` to the `[Configuration]` section of `wincmd.ini` (close Total
+Commander first; *Configuration > Change Settings Files Directly* opens the file).
+
+## What to give to someone who only wants to use it
+
+`dist/TCViewer.zip`, nothing else: it holds the plugin (`tcviewer.wlx64`), the WebView2 loader
+(`WebView2Loader.dll`), the settings file (`tcviewer.ini`), the web app with its libraries
+(`app/`, with their licences) and `pluginst.inf`, which makes Total Commander offer to install
+it. Needed on that computer: Windows 10 or 11 (64-bit), Total Commander 64-bit, and the
+WebView2 runtime, which is part of Windows 11 and of current Windows 10 (otherwise:
+Microsoft's "Evergreen WebView2 Runtime" installer). Nothing has to be built or downloaded,
+and the plugin does not use the network.
+
 ## Install
 
 1. In Total Commander, press Enter on `dist/TCViewer.zip` and confirm the installation.
 2. Open *Configuration > Options > Plugins > Lister plugins (.WLX) > Configure* and move
    `tcviewer` **to the top**. Total Commander asks the plugins in list order, so a plugin
-   above it that also claims `txt`, `md`, `py`, … would win.
+   above it would get its files first.
+3. Optional, to preview archives in Quick View: `QuickViewUnzipReadMe=0` (see above).
 
-Total Commander only sends the plugin the extensions in its *detect string*, shown in that same
-dialog: about 180 by default (the common languages, text, image, audio, video, document and
-font formats, see
-`kExtensions` in `src/tcviewer.cpp`). Edit it there to add or remove file types; an extension
-without a grammar is shown as plain text. Keep the `MULTIMEDIA` at its start: without it Total
-Commander shows images and `.ts` / `.mts` files itself without asking the plugin. The term
-`EXT=""` stands for folders (which have no extension for Total Commander, whatever their name)
-and for files without one, such as `Dockerfile` or `LICENSE`; remove it to get Total
-Commander's own folder summary back. Files the
-plugin cannot show are left to Total Commander's built-in viewer: other binary files, text
-larger than `MaxFileSizeMB`, images larger than `MaxImageSizeMB` or whose content is not what
-the extension says. Requires the WebView2 runtime (part of Windows 11).
+Total Commander asks the plugin about every file and folder (its *detect string*, shown in
+that same dialog, is just `MULTIMEDIA`, which also puts it before Total Commander's own
+picture and media handling). The plugin looks at the start of the file and declines what it
+has no view for, which Total Commander then shows itself: binary files of unknown kinds, text
+larger than `MaxFileSizeMB`, pictures, models and documents larger than `MaxImageSizeMB`, and
+files that are not what their extension says. To keep kinds of file away from the plugin, put
+a condition into the detect string, for example `MULTIMEDIA & !(EXT="AVI" | EXT="ZIP")`;
+to leave folders to Total Commander, `MULTIMEDIA & EXT!=""` (which also leaves out files
+without an extension). Requires the WebView2 runtime (part of Windows 11).
 
 To update an installed copy: restart Total Commander first (it cannot replace the plugin once
 it has been used in that session), then open the new zip. Total Commander keeps the detect
-string it stored at the first installation, so after an update that changes the extension list,
+string it stored at the first installation, so when coming from a version that listed
+extensions there (before 0.2),
 remove the plugin in the dialog above and add it again (and move it back to the top).
 
 To try the plugin without installing it, run `test\try-in-tc.bat`: it starts a second Total
@@ -114,6 +150,7 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 | Plus / Minus (image) | Zoom in / out |
 | Arrows, PgUp / PgDn, Home / End | Scroll |
 | Space, Left / Right, Up / Down, M (audio, video) | Play / pause, seek 5 s, volume, mute |
+| Drag, right drag, wheel, Home (3D model) | Turn, move, zoom, back to the first view |
 | Ctrl+A, Ctrl+C | Select all, copy |
 | Everything else (N, P, W, 1–8, Esc, Tab, …) | Passed on to Total Commander |
 
@@ -160,6 +197,9 @@ rest with existing libraries:
 | [SheetJS](https://sheetjs.com/) (mini build) | Excel and OpenDocument spreadsheets |
 | Own readers (`app/office.js`), unzipping with the browser engine | OpenDocument Text, PowerPoint, RTF; fallback for Word and Excel |
 | The browser engine's font loading | Fonts |
+| [three.js](https://threejs.org/) with its loaders and orbit controls | 3D models |
+| Windows' version and icon functions, and a reader for program headers, in the plugin | Programs |
+| A zip directory reader in the plugin; `tar.exe` of Windows for other formats | Archives |
 | Windows' thumbnails, from the plugin | Still of a video that is not played, cover of an audio file |
 
 Own code on the web side: `app/app.js` (glue), `app/app.css`, `app/office.js` (readers for
@@ -189,7 +229,8 @@ actions given on the command line (load, next, close, script in the page, screen
     test/run.sh "load:@S\guide.md" "until:tcv.state.loadedId==1" "shot:@B\guide.png" close
 
 `test/corpus.sh` runs every file in `test/samples` and `test/preview_samples` through the
-harness: folders, text, code, images, audio, video, documents and fonts must be shown, everything
+harness: folders, text, code, images, audio, video, documents, fonts, models, programs and
+archives must be shown, everything
 else (archives, and files that are not what their extension says) must be declined so that Total
 Commander shows it itself.
 
@@ -199,8 +240,8 @@ at the end. Your own configuration is only read:
 - `test/tc-smoke.sh` opens a sample in the standalone Lister (with a minimal throwaway
   configuration) and passes if the file is shown and a forwarded Esc closes it.
 - `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over folders and the
-  files of `test/preview_samples` and checks that the plugin showed exactly those in
-  its detect string. Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
+  files of `test/preview_samples` and checks that the plugin showed exactly those it has a
+  view for (`test/expect.sh`). Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
   crops, pixel colours, the window tree, and `settle` / `lister`, which time how long a file
   takes to appear in Quick View or in a Lister window), which is how the colours and the
   footer were matched.
@@ -211,4 +252,4 @@ at the end. Your own configuration is only read:
 ## Roadmap
 
 Next file types, to be added as further views in `app/` (the host already serves any local
-file to the page): 3D models (obj, fbx, blend) and archives.
+file to the page): further 3D formats (blend, usd, step) and playing AVI.
