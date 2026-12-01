@@ -815,9 +815,53 @@ function readRtf(buffer, urls) {
     return { pages: [page], info: words(countWords([page])) };
 }
 
+// --- libraries -------------------------------------------------------------------------
+
+// Word files are rendered by docx-preview and spreadsheets read by SheetJS, which get much
+// closer to the original than the readers above (page size and margins, styles, numbering,
+// headers and footers; number formats). The readers above stand in if a library fails on a
+// file, and are all there is for OpenDocument Text, PowerPoint and RTF.
+async function renderDocx(buffer, urls, load) {
+    await load('vendor/jszip/jszip.min.js');
+    await load('vendor/docx-preview/docx-preview.min.js');
+    const rendition = element('div');
+    rendition.className = 'rendition';
+    // Pictures and fonts as data: URLs, which need no releasing.
+    await docx.renderAsync(buffer, rendition, null, { inWrapper: true, useBase64URL: true, renderComments: false, experimental: true });
+    if (!rendition.querySelector('section')) throw new Error('nothing was rendered');
+    return { pages: [rendition], info: words(countWords([rendition])) };
+}
+
+async function readWorkbook(buffer, urls, load) {
+    await load('vendor/xlsx/xlsx.mini.min.js');
+    const book = XLSX.read(buffer, { type: 'array', cellFormula: true });
+    const sheets = [];
+    book.SheetNames.forEach((name, i) => {
+        const sheet = book.Sheets[name];
+        if (book.Workbook?.Sheets?.[i]?.Hidden || !sheet) return;
+        for (const key in sheet) {   // a formula never calculated has no value: show the formula
+            const cell = sheet[key];
+            if (key[0] !== '!' && cell.f && (cell.v === undefined || cell.v === '')) Object.assign(cell, { t: 's', v: '=' + cell.f, w: '=' + cell.f });
+        }
+        const rows = sheet['!ref'] ? XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '', blankrows: true }) : [];
+        sheets.push({ name, rows: trimSheet(rows.map(row => row.map(cell => String(cell ?? '')))) });
+    });
+    if (!sheets.length) throw new Error('no sheets in the file');
+    return { sheets, info: sheetInfo(sheets) };
+}
+
 // --- entry point -------------------------------------------------------------------------
 
 const READERS = { docx: readDocx, docm: readDocx, odt: readOdt, pptx: readPptx, xlsx: readXlsx, xlsm: readXlsx, ods: readOds, rtf: readRtf };
-// Reads a document of the given extension. Blob URLs made for its pictures are added to `urls`.
-return { read: (ext, buffer, urls) => Promise.resolve(READERS[ext](buffer, urls)) };
+const LIBRARIES = { docx: renderDocx, docm: renderDocx, xlsx: readWorkbook, xlsm: readWorkbook, ods: readWorkbook };
+// Reads a document of the given extension. Blob URLs made for its pictures are added to `urls`;
+// `load` loads a script of the app. `fallback` in the result says why a library was not used.
+async function read(ext, buffer, urls, load) {
+    let fallback;
+    if (LIBRARIES[ext]) {
+        try { return await LIBRARIES[ext](buffer, urls, load); } catch (e) { fallback = String(e && e.stack || e); }
+    }
+    return { ...await READERS[ext](buffer, urls), fallback };
+}
+return { read };
 })();

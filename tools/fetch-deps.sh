@@ -16,6 +16,9 @@ PAPAPARSE_VER=5.7.1
 TABULATOR_VER=6.7.1
 GHMD_VER=5.9.0
 AGPSD_VER=34.2.3
+JSZIP_VER=3.10.2
+DOCX_PREVIEW_VER=0.4.1
+SHEETJS_VER=0.20.3
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DL="$ROOT/.deps"
@@ -95,6 +98,21 @@ npm ag-psd "$AGPSD_VER"
 mkdir -p "$VENDOR/ag-psd"
 cp "$DL/ag-psd/x/package/dist/bundle.js" "$DL/ag-psd/x/package/LICENSE" "$VENDOR/ag-psd/"
 
+# Office documents: Word (docx-preview, which needs JSZip) and spreadsheets (SheetJS; its current
+# releases are published on its own CDN, not on npm; the "mini" build reads xlsx and ods).
+# Not rtf.js: at 2 MB it weighs more than RTF is worth; app/office.js reads RTF itself.
+npm jszip "$JSZIP_VER"
+mkdir -p "$VENDOR/jszip"
+cp "$DL/jszip/x/package/dist/jszip.min.js" "$DL/jszip/x/package/LICENSE.markdown" "$VENDOR/jszip/"
+
+npm docx-preview "$DOCX_PREVIEW_VER"
+mkdir -p "$VENDOR/docx-preview"
+cp "$DL/docx-preview/x/package/dist/docx-preview.min.js" "$DL/docx-preview/x/package/LICENSE" "$VENDOR/docx-preview/"
+
+fetch xlsx "https://cdn.sheetjs.com/xlsx-$SHEETJS_VER/xlsx-$SHEETJS_VER.tgz" "xlsx-$SHEETJS_VER.tgz"
+mkdir -p "$VENDOR/xlsx"
+cp "$DL/xlsx/x/package/dist/xlsx.mini.min.js" "$DL/xlsx/x/package/LICENSE" "$VENDOR/xlsx/"
+
 cat > "$VENDOR/VERSIONS.txt" <<EOF
 ace-builds $ACE_VER (BSD-3-Clause)
 marked $MARKED_VER (MIT)
@@ -103,5 +121,8 @@ papaparse $PAPAPARSE_VER (MIT)
 tabulator-tables $TABULATOR_VER (MIT)
 github-markdown-css $GHMD_VER (MIT)
 ag-psd $AGPSD_VER (MIT)
+jszip $JSZIP_VER (MIT OR GPL-3.0-or-later)
+docx-preview $DOCX_PREVIEW_VER (Apache-2.0)
+xlsx (SheetJS) $SHEETJS_VER (Apache-2.0)
 EOF
 echo "vendor: $(du -sh "$VENDOR" | cut -f1) in $(find "$VENDOR" -type f | wc -l) files"

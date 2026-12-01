@@ -32,7 +32,8 @@ and JPEG XR are decoded by the codecs installed in Windows (a file Windows canno
 left to Total Commander); of a Photoshop file the flattened image stored in it is shown.
 
 A folder is shown with its path, what it contains directly, the number of files and folders
-below it and their total size, its dates and attributes, and a list of its children with the
+below it and their total size, its dates and attributes, and a list of its children (sortable
+by name, extension, size, number of files inside, or date) with the
 size of each (a subfolder's is that of everything in it), the largest first once all are
 counted. Counting happens in the background and stops when you move on; links to other folders
 are listed but not followed. On the `..` entry the folder the panel is in is shown.
@@ -41,9 +42,9 @@ Audio and video are played by the browser engine's own player. Nothing starts by
 **Autoplay** is switched on in the status bar (remembered): otherwise the file is shown ready
 to play, a video with its first frame at its own size or smaller, to fit. The status bar gives
 the duration, for video the frame size and rate, the codec, for audio the sample rate and
-channels, and the bit rate. An audio file is introduced by its title, artist, album, year and
+channels, and the bit rate (for a video also what its sound is). An audio file is introduced by its title, artist, album, year and
 genre, with the cover stored in it if there is one; further tags that Windows knows of
-(album artist, track, composer, publisher, encoder, copyright, comment, ...) are listed below
+(album artist, track, composer, publisher, copyright, comment, ...) are listed below
 the player. Played are the formats the engine supports: MP3, WAV, FLAC, Ogg, Opus, AAC / M4A,
 MP4, WebM, QuickTime, Matroska.
 
@@ -59,17 +60,19 @@ file is shown as the page it is, or as its source. HTML files are not trusted: s
 do not run, and a link to the web opens in your browser rather than in the view. Searching in
 a PDF is the PDF viewer's own (the magnifier in its bar).
 
-Word, OpenDocument Text and RTF files are shown as one long page with their text, basic
-formatting (fonts, sizes, bold, colours, alignment), headings, lists, tables and pictures;
-PowerPoint files slide by slide, with texts and pictures where the slide, its layout or its
-master put them; Excel and OpenDocument spreadsheets as tables, one sheet at a time (the
-sheets' names are above the table). These are previews made by the plugin's own readers
-(`app/office.js`), not renditions: page breaks, headers and footers, footnotes, charts, drawn
-shapes, and cell formatting beyond dates, percentages and decimals are not shown, and a
-formula without a stored result appears as the formula.
+Word files are rendered by docx-preview (pages with their size and margins, styles, lists,
+tables, pictures, headers and footers) and spreadsheets are read by SheetJS (cell values as
+formatted in the file), one sheet at a time with the sheets' names above the table; a formula
+without a stored result appears as the formula. OpenDocument Text and RTF files are shown by
+readers of the plugin's own (`app/office.js`) as one long page with their text, basic
+formatting, headings, lists, tables and pictures, and PowerPoint files slide by slide, with
+texts and pictures where the slide, its layout or its master put them. Those are previews,
+not renditions: charts, drawn shapes, footnotes and the like are not shown. The same readers
+stand in for Word and Excel files a library fails on.
 
-A font is shown by a specimen set in it: its name, the names and notices stored in the file,
-sample lines in rising sizes and the common characters.
+A font is shown by a specimen set in it: its name, family, style, version and glyph count,
+sample lines in rising sizes, the common characters, then every character it has a glyph for,
+and at the end the notices stored in the file (designer, foundry, copyright, licence).
 
 ## Install
 
@@ -153,7 +156,9 @@ rest with existing libraries:
 | The browser engine's media player, streaming from host names mapped to the drives | Audio, video |
 | Windows' property system, from the plugin | Details and tags of audio and video files |
 | The browser engine's PDF viewer; a sandboxed frame | PDF; HTML |
-| Own readers (`app/office.js`), unzipping with the browser engine | Word, OpenDocument, PowerPoint, Excel, RTF |
+| [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) + [JSZip](https://stuk.github.io/jszip/) | Word files |
+| [SheetJS](https://sheetjs.com/) (mini build) | Excel and OpenDocument spreadsheets |
+| Own readers (`app/office.js`), unzipping with the browser engine | OpenDocument Text, PowerPoint, RTF; fallback for Word and Excel |
 | The browser engine's font loading | Fonts |
 | Windows' thumbnails, from the plugin | Still of a video that is not played, cover of an audio file |
 
@@ -206,6 +211,4 @@ at the end. Your own configuration is only read:
 ## Roadmap
 
 Next file types, to be added as further views in `app/` (the host already serves any local
-file to the page): 3D models (obj, fbx, blend) and archives. The office documents would look
-closer to the original with the libraries made for them (docx-preview, SheetJS, rtf.js); see
-`tools/fetch-deps.sh` for how libraries are added.
+file to the page): 3D models (obj, fbx, blend) and archives.

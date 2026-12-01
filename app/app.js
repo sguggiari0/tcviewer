@@ -556,7 +556,8 @@ async function showFolder() {
 
     const rows = listing.entries.map((entry, id) => {
         const dir = !!(entry.attributes & 0x10), link = dir && !!(entry.attributes & 0x400);
-        return { id, name: entry.name, dir, link, modified: entry.modified, bytes: dir ? null : entry.size, share: dir ? 0 : entry.size, files: null };
+        const ext = dir || !/[^.]\.[^.]+$/.test(entry.name) ? '' : entry.name.slice(entry.name.lastIndexOf('.') + 1).toLowerCase();
+        return { id, name: entry.name, ext, dir, link, modified: entry.modified, bytes: dir ? null : entry.size, share: dir ? 0 : entry.size, files: null };
     });
     const queue = rows.filter(row => row.dir && !row.link);   // subfolders still to be counted
     const direct = { folders: rows.filter(row => row.dir).length, files: rows.filter(row => !row.dir).length };
@@ -603,17 +604,20 @@ async function showFolder() {
                 sorter: (a, b, aRow, bRow, column, dir) => aRow.getData().dir !== bRow.getData().dir ?
                     (aRow.getData().dir ? -1 : 1) * (dir === 'asc' ? 1 : -1) : a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
             },
+            {   // to sort by; the name keeps its extension
+                title: 'Ext', field: 'ext', width: 70, sorter: 'string', sorterParams: { alignEmptyValues: 'bottom' },
+            },
             {
                 title: 'Size', field: 'bytes', width: 92, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', sorterParams: { alignEmptyValues: 'bottom' },
                 formatter: cell => cell.getValue() == null ? (cell.getData().link ? 'link' : '…') : formatSize(cell.getValue()),
             },
             {   // the size once more, as a bar relative to the largest entry
                 title: '', field: 'share', width: 90, headerSort: false, formatter: 'progress',
-                formatterParams: () => ({ min: 0, max: largest || 1, color: 'color-mix(in srgb, var(--accent) 55%, transparent)' }),
+                formatterParams: () => ({ min: 0, max: largest || 1, color: 'color-mix(in srgb, var(--fg) 30%, transparent)' }),
             },
-            {
-                title: 'Files', field: 'files', width: 78, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', sorterParams: { alignEmptyValues: 'bottom' },
-                formatter: cell => cell.getValue() == null ? '' : cell.getValue().toLocaleString('en-US'),
+            {   // how many files a subfolder holds, at any depth
+                title: 'Contains', field: 'files', width: 104, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', sorterParams: { alignEmptyValues: 'bottom' },
+                formatter: cell => cell.getValue() == null ? '' : plural(cell.getValue(), 'file'),
             },
             { title: 'Modified', field: 'modified', width: 150, sorter: 'number', formatter: cell => formatDate(cell.getValue()) },
         ],
@@ -716,6 +720,8 @@ function describeMedia(details, video, measured) {
     const bitrate = reported && (!average || reported <= average * 1.05) ? reported : average;
     const channels = number('System.Audio.ChannelCount');
     const codec = codecName(details[video ? 'System.Video.Compression' : 'System.Audio.Format'], video);
+    const sound = [codecName(details['System.Audio.Format'], false), number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
+        channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`)].filter(Boolean).join(' ');
     state.info = [
         video && width && `${width} × ${height}`,
         duration && formatDuration(duration),
@@ -724,23 +730,19 @@ function describeMedia(details, video, measured) {
         !video && number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
         !video && channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
         bitrate && (bitrate >= 1e6 ? `${(bitrate / 1e6).toFixed(1)} Mbit/s` : `${Math.round(bitrate / 1000)} kbit/s`),
+        video && sound && 'audio: ' + sound,
     ].filter(Boolean).join(', ');
 
     // An audio file is introduced by its title; a video only if it has one.
     $('md-title').textContent = text('System.Title') || (video ? '' : state.name);
     $('md-tags').textContent = [text('System.Music.Artist'), text('System.Music.AlbumTitle'), text('System.Media.Year'), text('System.Music.Genre')].filter(Boolean).join('  ·  ');
     const track = [text('System.Music.TrackNumber'), text('System.Music.PartOfSet') && 'disc ' + text('System.Music.PartOfSet')].filter(Boolean).join(', ');
-    const audioCodec = video ? codecName(details['System.Audio.Format'], false) : '';
     const facts = [
         ['Subtitle', text('System.Media.SubTitle')], ['Album artist', text('System.Music.AlbumArtist') !== text('System.Music.Artist') && text('System.Music.AlbumArtist')],
         ['Track', track], ['Composer', text('System.Music.Composer')], ['Conductor', text('System.Music.Conductor')],
         ['Director', text('System.Video.Director')], ['Writer', text('System.Media.Writer')], ['Producer', text('System.Media.Producer')],
         ['Author', text('System.Author') !== text('System.Music.Artist') && text('System.Author')], ['Publisher', text('System.Media.Publisher')],
         ['Tempo', number('System.Music.BeatsPerMinute') && number('System.Music.BeatsPerMinute') + ' BPM'], ['Language', text('System.Language')],
-        ['Audio', video && [audioCodec, number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
-            channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
-            number('System.Audio.EncodingBitrate') && `${Math.round(number('System.Audio.EncodingBitrate') / 1000)} kbit/s`].filter(Boolean).join(', ')],
-        ['Encoded by', text('System.Media.EncodedBy')], ['Encoder', text('System.Media.EncodingSettings')],
         ['Copyright', text('System.Copyright')], ['Comment', text('System.Comment')],
     ].filter(([, value]) => value);
     $('md-facts').replaceChildren(...facts.flatMap(([label, value]) => [
@@ -882,7 +884,8 @@ async function showOffice() {
     const response = await fetch(fileUrl(state.path) + '?' + state.id, { cache: 'no-store' });
     if (!response.ok) throw new Error('cannot read the file');
     const release = () => urls.forEach(url => URL.revokeObjectURL(url));
-    const result = await tcvOffice.read(state.ext, await response.arrayBuffer(), urls).catch(e => { release(); throw e; });
+    const result = await tcvOffice.read(state.ext, await response.arrayBuffer(), urls, loadScript).catch(e => { release(); throw e; });
+    if (result.fallback) post('log:' + state.name + ': shown by the built-in reader, the library failed: ' + result.fallback);
     if (turn !== renders) return release();
     if (result.sheets) {
         state.sheets = result.sheets;
@@ -930,6 +933,31 @@ function closeFont() {
     $('font').replaceChildren();
 }
 
+const FONT_CHARACTER_LIMIT = 20000;   // of the characters listed at the end of a specimen
+// The characters a font has glyphs for, from its "cmap" table: the code points of its best
+// Unicode subtable (format 12 covers all of Unicode, format 4 the first 65,536 characters).
+function fontCharacters(cmap) {
+    let best = null;
+    for (let i = 0, n = cmap.getUint16(2); i < n; i++) {
+        const platform = cmap.getUint16(4 + i * 8), encoding = cmap.getUint16(6 + i * 8), offset = cmap.getUint32(8 + i * 8);
+        if (platform !== 0 && !(platform === 3 && (encoding === 1 || encoding === 10))) continue;
+        const format = cmap.getUint16(offset);
+        if ((format === 12 || format === 4) && (!best || format > best.format)) best = { format, offset };
+    }
+    const codes = [];
+    const add = (first, last) => {
+        for (let code = first; code <= last && codes.length < 200000; code++)
+            if (code >= 0x20 && !(code >= 0x7F && code < 0xA0) && !(code >= 0xD800 && code < 0xE000) && code < 0x110000 && code !== 0xFFFF) codes.push(code);
+    };
+    if (best && best.format === 12) {
+        for (let i = 0, n = cmap.getUint32(best.offset + 12); i < n; i++) add(cmap.getUint32(best.offset + 16 + i * 12), cmap.getUint32(best.offset + 20 + i * 12));
+    } else if (best) {
+        const segments = cmap.getUint16(best.offset + 6) / 2, ends = best.offset + 14, starts = ends + segments * 2 + 2;
+        for (let i = 0; i < segments; i++) add(cmap.getUint16(starts + i * 2), cmap.getUint16(ends + i * 2));
+    }
+    return [...new Set(codes)].sort((a, b) => a - b);
+}
+
 // The names a font file gives itself, and its number of glyphs (TrueType / OpenType, also
 // inside WOFF; WOFF2 packs its tables in a way that is not read here).
 async function fontDetails(buffer) {
@@ -953,6 +981,8 @@ async function fontDetails(buffer) {
     };
     const maxp = await table(0x6D617870), name = await table(0x6E616D65);
     if (maxp) details.glyphs = maxp.getUint16(4);
+    const cmap = await table(0x636D6170);
+    try { if (cmap) details.characters = fontCharacters(cmap); } catch {}
     if (name) {
         const strings = name.getUint16(4);
         for (let i = 0, n = name.getUint16(2); i < n; i++) {
@@ -986,12 +1016,18 @@ async function showFont() {
 
     const names = details.names, family = names[16] || names[1] || state.name, style = names[17] || names[2] || '';
     const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
+    const list = (className, entries, always) => {
+        const dl = make('dl', className);
+        for (const [label, value] of entries) if (value || always) dl.append(make('dt', '', label), make('dd', '', value || '–'));
+        return dl;
+    };
     const title = make('div', 'ft-name', [family, style !== 'Regular' && style].filter(Boolean).join(' '));
-    const facts = make('dl', 'ft-facts'), specimen = make('div', 'ft-specimen');
+    const specimen = make('div', 'ft-specimen');
     title.style.fontFamily = specimen.style.fontFamily = `"${face.family}"`;
-    for (const [label, value] of [['Family', family], ['Style', style], ['Version', (names[5] || '').replace(/^Version\s*/i, '')], ['Designer', names[9]], ['Foundry', names[8]],
-        ['Outlines', details.outlines], ['Glyphs', details.glyphs && details.glyphs.toLocaleString('en-US')], ['Copyright', names[0]], ['Licence', names[13]]])
-        if (value) facts.append(make('dt', '', label), make('dd', '', String(value).length > 400 ? String(value).slice(0, 400) + '…' : value));
+    // At the top only what nearly every font states, always in the same four lines, so that the
+    // samples stay in place from one font to the next; the rest follows at the end.
+    const facts = list('ft-facts', [['Family', family], ['Style', style], ['Version', (names[5] || '').replace(/^Version\s*/i, '')],
+        ['Glyphs', details.glyphs ? details.glyphs.toLocaleString('en-US') : '']], true);
     for (const size of [12, 18, 24, 36, 48, 64]) {
         const line = make('div', 'ft-line'), sample = make('span', '', FONT_SAMPLE);
         sample.style.fontSize = size + 'pt';
@@ -999,9 +1035,20 @@ async function showFont() {
         specimen.append(line);
     }
     specimen.append(make('div', 'ft-glyphs', FONT_GLYPHS.join('\n')));
-    $('font').replaceChildren(title, facts, specimen);
+    // Every character the font has a glyph for (glyphs without a character of their own, such
+    // as ligatures and alternates, cannot be typed and are not listed).
+    const characters = details.characters || [], shown = characters.slice(0, FONT_CHARACTER_LIMIT);
+    if (shown.length) {
+        const grid = make('div', 'ft-all');
+        for (const code of shown) grid.append(Object.assign(make('span', '', String.fromCodePoint(code)), { title: 'U+' + code.toString(16).toUpperCase().padStart(4, '0') }));
+        specimen.append(make('div', 'ft-heading', shown.length < characters.length ?
+            `The first ${shown.length.toLocaleString('en-US')} of ${plural(characters.length, 'character')}` : `All ${plural(characters.length, 'character')}`), grid);
+    }
+    const more = list('ft-facts ft-more', [['Designer', names[9]], ['Foundry', names[8]], ['Outlines', details.outlines], ['Copyright', names[0]],
+        ['Licence', (names[13] || '').length > 3000 ? names[13].slice(0, 3000) + '…' : names[13]], ['Licence URL', names[14]]]);
+    $('font').replaceChildren(title, facts, specimen, more);
     state.fontFormat = details.format || state.ext.toUpperCase();
-    state.info = details.glyphs ? plural(details.glyphs, 'glyph') : '';
+    state.info = [details.glyphs && plural(details.glyphs, 'glyph'), characters.length && plural(characters.length, 'character')].filter(Boolean).join(', ');
     show('font');
     $('font').scrollTop = 0;
 }

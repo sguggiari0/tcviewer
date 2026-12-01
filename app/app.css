@@ -194,3 +194,20 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #font .ft-line { display: flex; align-items: baseline; gap: 14px; padding: 5px 0; border-top: 1px solid var(--border); white-space: nowrap; }
 #font .ft-size { flex: none; width: 34px; color: var(--dim); font: 8pt "Segoe UI", system-ui, sans-serif; }
 #font .ft-glyphs { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 20pt; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* --- folder view: no colours, greys only (icons, size bars, sort arrows, selection) ---- */
+#folder .fd-dir::before, #folder .fd-link::before { filter: grayscale(1); }
+#main #folder .tabulator .tabulator-col[aria-sort="ascending"] .tabulator-arrow { border-bottom-color: var(--fg) !important; }
+#main #folder .tabulator .tabulator-col[aria-sort="descending"] .tabulator-arrow { border-top-color: var(--fg) !important; }
+#main #folder .tabulator .tabulator-row.tabulator-selected, #main #folder .tabulator .tabulator-row.tabulator-selected:hover { background: color-mix(in srgb, var(--fg) 18%, var(--bg)); }
+#folder .tabulator .tabulator-cell[tabulator-field="ext"] { color: var(--dim); }
+
+/* --- fonts: all characters, and the notices, after the samples ------------------------- */
+#font .ft-heading { margin: 22px 0 8px; color: var(--dim); font: 9pt "Segoe UI", system-ui, sans-serif; }
+#font .ft-all { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 1px; font-size: 16pt; line-height: 34px; text-align: center; }
+#font .ft-all span { height: 34px; overflow: hidden; background: var(--panel); }
+#font .ft-more { margin: 26px 0 0; padding-top: 14px; border-top: 1px solid var(--border); white-space: pre-wrap; }
+
+/* --- Word files as rendered by docx-preview: its pages on the view's background --------- */
+#office .rendition .docx-wrapper { background: none; padding: 0; }
+#office .rendition .docx-wrapper > section.docx { margin-bottom: 16px; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); max-width: 100%; box-sizing: border-box; color: #000; user-select: text; }
