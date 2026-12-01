@@ -251,3 +251,13 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #main #archive .tabulator .tabulator-col[aria-sort="descending"] .tabulator-arrow { border-top-color: var(--fg) !important; }
 #main #archive .tabulator .tabulator-row.tabulator-selected, #main #archive .tabulator .tabulator-row.tabulator-selected:hover { background: color-mix(in srgb, var(--fg) 18%, var(--bg)); }
 #archive .tabulator .tabulator-cell[tabulator-field="ext"], #archive .tabulator .tabulator-cell[tabulator-field="ratio"] { color: var(--dim); }
+
+/* --- other binary files: what is known about them, and a dump of how they begin -------- */
+#binary { overflow: auto; outline: none; padding: 14px 18px 24px; box-sizing: border-box; font: 9pt "Segoe UI", system-ui, sans-serif; user-select: text; }
+#binary .bn-name { font-size: 15pt; overflow-wrap: anywhere; }
+#binary .bn-path { margin: 2px 0 10px; color: var(--dim); overflow-wrap: anywhere; }
+#binary .bn-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 0; max-width: 900px; }
+#binary .bn-facts dt { color: var(--dim); }
+#binary .bn-facts dd { margin: 0; overflow-wrap: anywhere; }
+#binary .bn-heading { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--dim); }
+#binary .bn-hex { margin: 0; font: var(--font-px) var(--mono); line-height: 1.35; color: color-mix(in srgb, var(--fg) 82%, var(--bg)); }

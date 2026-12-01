@@ -64,12 +64,13 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | folder | media | document | office | font | model | program | archive | message
+    pane: '',        // editor | preview | table | image | folder | media | document | office | font | model | program | archive | binary | message
     sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
     sheet: 0,
     autoplay: false,
     modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
+    showGuides: true,   // the grid and the axes of the 3D view
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
@@ -891,12 +892,14 @@ const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.30
 const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
+let modelView = null;    // the view chosen by hand on the last model, for the next: { direction, distance, offset }
 
 function closeModel() {
     if (stepWorker) stepWorker.terminate();
     stepWorker = null;
     if (!model) return;
     model.playing = false;
+    modelView = model.view() || modelView;
     model.observer.disconnect();
     model.controls.dispose();
     if (model.environment) model.environment.dispose();
@@ -997,18 +1000,13 @@ function modelConvention(ext, object, text, bytes) {
     return { up: /^(stl|ply)$/.test(ext) ? 'Z' : 'Y', handed: 'right', unit: '', stated: false };
 }
 
-// A model is loaded by three.js and shown over a ground grid, with the axes at the origin and,
-// in the corner, how they are turned. It can be turned (drag), moved (right button, or
-// Ctrl / Shift and drag) and zoomed (wheel); Home brings back the first view. Files it refers
-// to (materials, textures, buffers) are taken from where the model says they are, relative to
-// its folder.
-async function showModel() {
-    const turn = renders, ext = state.ext;
+// Loads a model file: { THREE, addon, object, manager, hasMaterials, clips, convention, text }.
+// Files it refers to (materials, textures, buffers) are taken from where the model says they
+// are, relative to its folder. `stamp` makes the address unique, so that nothing stale is used.
+async function loadModel(path, ext, stamp) {
     const THREE = await import('./vendor/three/three.module.js');
     const addon = async name => import(`./vendor/three/jsm/${name}.js`);
-    const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
-    if (turn !== renders) return;
-    const url = fileUrl(state.path) + '?' + state.id, folder = url.slice(0, url.lastIndexOf('/') + 1);
+    const url = fileUrl(path) + '?' + stamp, folder = url.slice(0, url.lastIndexOf('/') + 1);
     const manager = new THREE.LoadingManager();
     const load = (loader, from = url) => new Promise((resolve, reject) => loader.load(from, resolve, undefined, e => reject(e instanceof Error ? e : new Error('cannot read the model'))));
     const loader = async (which = MODEL_LOADERS[ext]) => new ((await addon('loaders/' + which[0]))[which[1] || which[0]])(manager);
@@ -1022,15 +1020,15 @@ async function showModel() {
         const map = new THREE.TextureLoader(manager).load(folder + name.split(/[\\/]/).map(encodeURIComponent).join('/'));
         return Object.assign(map, { colorSpace: THREE.SRGBColorSpace, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
     };
-    let object, hasMaterials = true, clips = [], bytes = null;
-    if (MODEL_TEXT.test(ext) && ext !== 'step' && ext !== 'stp') await loadText();   // also says how the coordinates are meant
-    if (turn !== renders) return;
+    let object, hasMaterials = true, clips = [], bytes = null, text = '';
+    // The text of a model in a text format: it also says how the coordinates are meant.
+    if (MODEL_TEXT.test(ext) && ext !== 'step' && ext !== 'stp') text = decode(await bytesOf()).text;
     if (ext === 'obj') {
         const objLoader = await loader();
-        const library = /^mtllib[ \t]+(.+?)\s*$/m.exec(state.text);   // the material library, if it names one
+        const library = /^mtllib[ \t]+(.+?)\s*$/m.exec(text);   // the material library, if it names one
         hasMaterials = false;
         if (library) await load(await loader(['MTLLoader']), folder + encodeURIComponent(library[1])).then(materials => { materials.preload(); objLoader.setMaterials(materials); hasMaterials = true; }, () => {});
-        object = await load(objLoader);
+        object = objLoader.parse(text);
     } else if (ext === 'stl' || ext === 'ply') {
         const geometry = await load(await loader());
         if (!geometry.attributes.normal) geometry.computeVertexNormals();
@@ -1041,7 +1039,7 @@ async function showModel() {
             new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: hasMaterials, color: 0xb4b8c0 }));
     } else if (ext === 'x3d' || ext === 'x') {
         await loadScript('model-formats.js');
-        object = ext === 'x3d' ? tcvModelFormats.parseX3D(state.text, THREE, texture) : tcvModelFormats.parseX(state.text, THREE, texture);
+        object = ext === 'x3d' ? tcvModelFormats.parseX3D(text, THREE, texture) : tcvModelFormats.parseX(text, THREE, texture);
     } else if (ext === 'step' || ext === 'stp') {
         const { mergeGeometries } = await addon('utils/BufferGeometryUtils');
         object = await readStep(THREE, mergeGeometries, await bytesOf());
@@ -1054,34 +1052,79 @@ async function showModel() {
         object = result.scene || result;   // glTF and Collada hand over more than the scene
         clips = result.animations || object.animations || [];
     }
-    if (turn !== renders) return;
-    const convention = modelConvention(ext, object, state.textId === state.id ? state.text : '', bytes);
+    const convention = modelConvention(ext, object, text, bytes);
     // Shown with "up" pointing up. three.js has y pointing up; a model whose z axis does is
     // turned (the Collada and USD loaders have done so already).
-    const turned = convention.up === 'Z' && !/^(dae|usd[acz]?)$/.test(ext);
-    if (turned) object.rotation.x = -Math.PI / 2;
+    if (convention.up === 'Z' && !/^(dae|usd[acz]?)$/.test(ext)) object.rotation.x = -Math.PI / 2;
     object.updateMatrixWorld(true);
-    // The directions of the file's x, y and z axes on screen.
-    const axes = convention.up === 'Z' ? [[1, 0, 0], [0, 0, -1], [0, 1, 0]] : [[1, 0, 0], [0, 1, 0], [0, 0, convention.handed === 'left' ? -1 : 1]];
-
-    // What there is: meshes, triangles, vertices, lights, bones, and the size of it all.
-    let meshes = 0, triangles = 0, vertices = 0, lights = 0, surfaces = 0, bones = 0, skinned = 0;
+    // What there is: meshes, triangles, vertices, lights, bones, and the box around it all.
+    const counts = { meshes: 0, triangles: 0, vertices: 0, lights: 0, surfaces: 0, bones: 0 }, box = new THREE.Box3();
     object.traverse(node => {
-        if (node.isLight) lights++;
-        if (node.isBone) bones++;
-        if (node.isSkinnedMesh) skinned++;
-        if (!node.geometry || !node.geometry.attributes.position) return;
-        meshes++;
-        vertices += node.geometry.attributes.position.count;
+        if (node.isLight) counts.lights++;
+        if (node.isBone) counts.bones++;
+        if (!node.geometry || !node.geometry.attributes.position) return;   // lights and cameras do not count for the box
+        box.expandByObject(node);
+        counts.meshes++;
+        counts.vertices += node.geometry.attributes.position.count;
         if (!node.isMesh) return;
-        surfaces++;
-        triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
+        counts.surfaces++;
+        counts.triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
         if (!node.material) node.material = plain();
         node.userData.material = node.material;   // its own, for the modes that show it
     });
-    const box = new THREE.Box3();
-    object.traverse(node => { if (node.geometry && node.geometry.attributes.position) box.expandByObject(node); });   // lights and cameras do not count
-    if (!meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
+    if (!counts.meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
+    return { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box };
+}
+
+// Where the camera stands for the first view: to the front right, a little above, as far away
+// as it takes for a sphere of this radius to be in a picture of this shape.
+const MODEL_VIEW = [0.9, 0.55, 1];
+function frameModel(THREE, camera, center, radius) {
+    const half = THREE.MathUtils.degToRad(camera.fov) / 2, narrow = Math.min(half, Math.atan(Math.tan(half) * camera.aspect));
+    camera.position.copy(center).add(new THREE.Vector3(...MODEL_VIEW).normalize().multiplyScalar(radius * 1.08 / Math.sin(narrow)));
+    camera.lookAt(center);
+}
+
+const modelSolid = THREE => new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.65, metalness: 0 });
+
+// A small picture of a model for Total Commander's thumbnail view: the model alone, in
+// plain grey, from the direction of the first view. Resolves to a PNG as a data: URL.
+async function modelThumbnail(path, ext, width, height) {
+    const { THREE, object, box } = await loadModel(path, ext, 'thumb' + Date.now());
+    const center = box.getCenter(new THREE.Vector3()), radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-6);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+    try {
+        const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, width / height, radius / 100, radius * 100), solid = modelSolid(THREE);
+        solid.side = THREE.DoubleSide;
+        object.traverse(node => { if (node.isMesh) node.material = solid; if (node.isLight) node.visible = false; });
+        const lamp = new THREE.DirectionalLight(0xffffff, 2.6);
+        lamp.position.set(0.25, 0.35, 1);
+        camera.add(lamp);
+        scene.add(object, camera, new THREE.AmbientLight(0xffffff, 0.5));
+        scene.background = new THREE.Color(0x3d3d3d);
+        frameModel(THREE, camera, center, radius * 0.74);   // a sphere is a generous measure: closer fills the picture better
+        renderer.setPixelRatio(1);
+        renderer.setSize(width, height, false);
+        renderer.render(scene, camera);
+        return renderer.domElement.toDataURL('image/png');
+    } finally {
+        object.traverse(node => { if (node.geometry) node.geometry.dispose(); });
+        renderer.dispose();
+        renderer.forceContextLoss();
+    }
+}
+
+// A model is shown over a ground grid, with the axes at the origin and, in the corner, how
+// they are turned. It can be turned (drag), moved (right button, or Ctrl / Shift and drag)
+// and zoomed (wheel); Home brings back the first view. A view chosen by hand is kept for the
+// models looked at next.
+async function showModel() {
+    const turn = renders, ext = state.ext;
+    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box } = await loadModel(state.path, ext, state.id);
+    const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
+    if (turn !== renders) return;
+    // The directions of the file's x, y and z axes on screen.
+    const axes = convention.up === 'Z' ? [[1, 0, 0], [0, 0, -1], [0, 1, 0]] : [[1, 0, 0], [0, 1, 0], [0, 0, convention.handed === 'left' ? -1 : 1]];
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()), radius = Math.max(size.length() / 2, 1e-6);
     // The ground grid: fine lines one step apart, stronger ones every ten. A step is one unit
     // for a model a few units large, and the power of ten that suits for others.
@@ -1103,44 +1146,37 @@ async function showModel() {
                 return (1.0 - min(min(near.x, near.y), 1.0)) * (1.0 - smoothstep(0.15, 0.6, max(width.x, width.y)));
             }
             void main() {
-                float strength = max(lines(step) * 0.16, lines(step * 10.0) * 0.4) * (1.0 - smoothstep(reach * 0.35, reach, distance(at.xz, middle.xz)));
+                float strength = max(lines(step) * 0.07, lines(step * 10.0) * 0.2) * (1.0 - smoothstep(reach * 0.35, reach, distance(at.xz, middle.xz)));
                 if (strength < 0.004) discard;
-                gl_FragColor = vec4(vec3(0.72), strength);
+                gl_FragColor = vec4(vec3(0.75), strength);
             }`,
     }));
     grid.scale.setScalar(radius * 60);
     grid.position.set(Math.round(center.x / (step * 10)) * step * 10, 0, Math.round(center.z / (step * 10)) * step * 10);
     grid.renderOrder = -1;
-    // The axes at the origin, one grid step long: x red, y green, z blue.
+    // The axes at the origin, one grid step long: x red, y green, z blue. They are part of the
+    // scene: what stands in front of them hides them.
     const AXIS_COLORS = [0xe8453c, 0x6fbf3a, 0x3d85e0];
-    const axisLines = length => {
+    const axisLines = (length, inScene) => {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(axes.flatMap(a => [0, 0, 0, a[0] * length, a[1] * length, a[2] * length]), 3));
         geometry.setAttribute('color', new THREE.Float32BufferAttribute(AXIS_COLORS.flatMap(c => { const k = new THREE.Color(c); return [k.r, k.g, k.b, k.r, k.g, k.b]; }), 3));
-        return new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true }));
+        return new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: inScene }));
     };
-    const origin = axisLines(step);
-    origin.renderOrder = 10;
+    const origin = axisLines(step, true);
     scene.add(object, camera, grid, fill, origin);
     // The same axes once more, small, for the corner of the view: how the scene is turned.
-    const compass = new THREE.Scene(), compassCamera = new THREE.OrthographicCamera(-1.5, 1.5, 1.5, -1.5, 0.1, 10);
-    compass.add(axisLines(1));
+    const compass = new THREE.Scene(), compassCamera = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 10);
+    compass.add(axisLines(1, false));
     axes.forEach((a, i) => {
         const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 }), context = canvas.getContext('2d');
-        Object.assign(context, { font: 'bold 44px "Segoe UI", sans-serif', textAlign: 'center', textBaseline: 'middle', fillStyle: '#' + AXIS_COLORS[i].toString(16).padStart(6, '0') });
+        Object.assign(context, { font: 'bold 46px "Segoe UI", sans-serif', textAlign: 'center', textBaseline: 'middle', fillStyle: '#' + AXIS_COLORS[i].toString(16).padStart(6, '0') });
         context.fillText('XYZ'[i], 32, 34);
         const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false }));
-        label.position.set(a[0] * 1.25, a[1] * 1.25, a[2] * 1.25);
-        label.scale.setScalar(0.5);
+        label.position.set(a[0] * 1.3, a[1] * 1.3, a[2] * 1.3);
+        label.scale.setScalar(0.62);
         compass.add(label);
     });
-    // The first view: from the front right, a little from above, as far away as it takes for
-    // the whole model to be in the picture, whatever the shape of the window.
-    let moved = false;
-    const frame = () => {
-        const half = THREE.MathUtils.degToRad(camera.fov) / 2, narrow = Math.min(half, Math.atan(Math.tan(half) * camera.aspect));
-        camera.position.copy(center).add(new THREE.Vector3(0.9, 0.55, 1).normalize().multiplyScalar(radius * 1.08 / Math.sin(narrow)));
-    };
 
     closeModel();
     show('model');
@@ -1157,13 +1193,13 @@ async function showModel() {
     // Drawn when something changed (the view, the window, a texture that arrived), and all the
     // time only while an animation plays.
     const mixer = clips.length ? new THREE.AnimationMixer(object) : null, clock = new THREE.Clock();
-    let pending = 0;
+    let pending = 0, moved = false;
     const paint = () => {
         pending = 0;
         if (!model || model.renderer !== renderer) return;
         const elapsed = clock.getDelta();
         if (mixer && model.playing) mixer.update(Math.min(elapsed, 0.1));
-        const width = $('model').clientWidth, height = $('model').clientHeight, corner = Math.round(Math.min(96, Math.max(56, Math.min(width, height) / 5)));
+        const width = $('model').clientWidth, height = $('model').clientHeight, corner = Math.round(Math.min(64, Math.max(40, Math.min(width, height) / 8)));
         renderer.setViewport(0, 0, width, height);
         renderer.clear();
         renderer.render(scene, camera);
@@ -1171,7 +1207,7 @@ async function showModel() {
         compassCamera.position.copy(camera.position).sub(controls.target).normalize().multiplyScalar(4);
         compassCamera.quaternion.copy(camera.quaternion);
         renderer.clearDepth();
-        renderer.setViewport(width - corner - 6, height - corner - 6, corner, corner);
+        renderer.setViewport(width - corner - 4, height - corner - 4, corner, corner);
         renderer.render(compass, compassCamera);
         if (mixer && model.playing) draw();
     };
@@ -1183,9 +1219,16 @@ async function showModel() {
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
         if (!moved) {   // until the model has been turned by hand, keep all of it in view
-            frame();
+            frameModel(THREE, camera, center, radius);
             controls.update();
-            controls.saveState();
+            controls.saveState();   // what Home goes back to
+            // A view chosen by hand on the model before: the same direction and closeness here.
+            if (modelView) {
+                controls.target.copy(center).addScaledVector(new THREE.Vector3(...modelView.offset), radius);
+                camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...modelView.direction), modelView.distance * radius);
+                controls.update();
+                moved = true;
+            }
         }
         draw();
     };
@@ -1193,27 +1236,34 @@ async function showModel() {
     observer.observe($('model'));
     controls.addEventListener('change', draw);
     controls.addEventListener('start', () => { moved = true; });
+    // The view as it was left, in measures of the model: for the next one (see closeModel).
+    const view = () => {
+        const away = camera.position.clone().sub(controls.target), distance = away.length();
+        return moved && distance > 0 ? { direction: away.divideScalar(distance).toArray(), distance: distance / radius, offset: controls.target.clone().sub(center).divideScalar(radius).toArray() } : null;
+    };
     manager.onLoad = draw;
     for (const delay of [200, 800, 2500]) setTimeout(draw, delay);   // textures decoded after the model was handed over
-    // The skeleton, as lines from joint to joint (drawn over everything, like the axes).
-    const skeleton = bones ? new THREE.SkeletonHelper(object) : null;
+    // The skeleton, as lines from joint to joint (drawn over everything).
+    const skeleton = counts.bones ? new THREE.SkeletonHelper(object) : null;
     if (skeleton) scene.add(skeleton);
     model = {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
-        skeleton, hasSkin: bones > 0 && surfaces > 0,
+        skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, guides: [grid, origin], view,
+        home: () => { moved = false; modelView = null; fit(); },
         wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true }),
-        solid: new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.65, metalness: 0, side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
-        modes: surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(lights ? ['lit'] : [])] : [],
+        solid: Object.assign(modelSolid(THREE), { side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
+        modes: counts.surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(counts.lights ? ['lit'] : [])] : [],
     };
     state.showSkeleton = store.get('model.skeleton') === '1';
     state.showSkin = true;
+    state.showGuides = store.get('model.guides') !== '0';
     if (clips.length) setModelClip(0);
     setModelMode(store.get('model.mode') || 'textured', false);
     fit();
     const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
     const duration = clips.length ? Math.max(...clips.map(clip => clip.duration)) : 0;
-    state.info = [plural(meshes, 'object'), triangles && plural(Math.round(triangles), 'triangle'), plural(vertices, 'vertex').replace('vertexs', 'vertices'),
-        lights && plural(lights, 'light'), bones && plural(bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
+    state.info = [plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
+        counts.lights && plural(counts.lights, 'light'), counts.bones && plural(counts.bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
         `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,
         convention.stated && `${convention.up} up${convention.handed === 'left' ? ', left-handed' : ''}`, `grid ${step}${unit}`].filter(Boolean).join(', ');
 }
@@ -1239,8 +1289,16 @@ function setModelMode(wanted, remember = true) {
     model.scene.environment = mode === 'lit' ? null : model.environment;
     model.scene.environmentIntensity = mode === 'solid' ? 0.35 : 1;
     if (model.skeleton) model.skeleton.visible = state.showSkeleton;
+    for (const guide of model.guides) guide.visible = state.showGuides;
     model.draw();
     updateStatus();
+}
+
+// The ground grid and the axes at the origin can be switched off.
+function setModelGuides(shown) {
+    state.showGuides = shown;
+    store.set('model.guides', shown ? '1' : '0');
+    setModelMode(state.modelMode, false);
 }
 
 // The skeleton of a rigged model can be shown, and its skin (the meshes) hidden.
@@ -1413,6 +1471,108 @@ async function showArchive() {
     const built = archiveTable;
     built.on('tableBuilt', () => { if (archiveTable === built) built.redraw(true); });   // now that the summary above it has its height
     state.info = `${plural(files.length, 'file')}, ${plural(folders.size, 'folder')}, ${formatSize(total)} unpacked`;
+}
+
+// --- other files: what they are, and the bytes they start with ------------------
+
+// Kinds of file known by how they begin (the bytes as text, "?" for any byte), for files the
+// plugin has no view for.
+const SIGNATURES = [
+    ['BLENDER', 'Blender file'], ['\x89HDF\r\n\x1a\n', 'HDF5 data (Alembic, among others)'], ['Ogawa', 'Alembic (Ogawa)'], ['PXR-USDC', 'USD (binary)'],
+    ['\x76\x2f\x31\x01', 'OpenEXR image'], ['SQLite format 3\0', 'SQLite database'], ['\x7fELF', 'ELF program (Linux)'], ['\xcf\xfa\xed\xfe', 'Mach-O program (macOS)'],
+    ['\xca\xfe\xba\xbe', 'Java class or Mach-O universal program'], ['\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', 'OLE compound file (old Office document, MSI installer, ...)'],
+    ['\0asm', 'WebAssembly module'], ['MZ', 'Windows program'], ['PK\x03\x04', 'zip container'], ['%PDF-', 'PDF document'], ['\x1f\x8b', 'gzip data'],
+    ['BZh', 'bzip2 data'], ['\xfd7zXZ\0', 'xz data'], ['7z\xbc\xaf\x27\x1c', '7-Zip archive'], ['Rar!', 'RAR archive'], ['\x28\xb5\x2f\xfd', 'Zstandard data'],
+    ['RIFF????WAVE', 'WAVE sound'], ['RIFF????AVI ', 'AVI video'], ['RIFF', 'RIFF container'], ['OggS', 'Ogg container'], ['fLaC', 'FLAC sound'], ['ID3', 'MP3 sound'],
+    ['\x1a\x45\xdf\xa3', 'Matroska / WebM'], ['????ftyp', 'MP4 / QuickTime family'], ['\x30\x26\xb2\x75\x8e\x66\xcf\x11', 'Windows Media (ASF)'], ['MThd', 'MIDI music'],
+    ['\x89PNG', 'PNG image'], ['\xff\xd8\xff', 'JPEG image'], ['GIF8', 'GIF image'], ['8BPS', 'Photoshop image'], ['II*\0', 'TIFF image'], ['MM\0*', 'TIFF image'],
+    ['DDS ', 'DirectDraw surface (texture)'], ['\xabKTX', 'KTX texture'], ['ttcf', 'TrueType collection'], ['wOFF', 'WOFF font'], ['L\0\0\0\x01\x14\x02\0', 'Windows shortcut'],
+    ['\0\0\0\x01Bud1', 'macOS folder settings (.DS_Store)'], ['Kaydara FBX Binary', 'FBX model'], ['glTF', 'glTF model'], ['MSCF', 'Cabinet archive'],
+    ['ISc(', 'InstallShield cabinet'], ['regf', 'Windows registry hive'], ['MDMP', 'Windows crash dump'], ['Microsoft C/C++ MSF 7.00', 'Program database (PDB)'],
+    ['!<arch>\n', 'Library archive (lib, a)'], ['\xed\xab\xee\xdb', 'RPM package'], ['UnityFS', 'Unity asset bundle'], ['UnityWeb', 'Unity web bundle'],
+    ['<roblox!', 'Roblox binary file'], ['\x00\x61\x73\x6d', 'WebAssembly module'], ['SIMPLE  =', 'FITS data'], ['\x93NUMPY', 'NumPy array'], ['PAR1', 'Parquet data'],
+];
+const EXTENSION_KINDS = { blend: 'Blender file', abc: 'Alembic', exr: 'OpenEXR image', bin: 'Binary data', dat: 'Data file', db: 'Database', sqlite: 'SQLite database',
+    pdb: 'Program database', lib: 'Library', obj: 'Object file', o: 'Object file', a: 'Library archive', so: 'Shared library (Linux)', dylib: 'Shared library (macOS)',
+    class: 'Java class', pyc: 'Compiled Python', lnk: 'Windows shortcut', msi: 'Windows installer', iso: 'Disc image', img: 'Disc image', dmg: 'macOS disc image',
+    doc: 'Word document (old format)', xls: 'Excel workbook (old format)', ppt: 'PowerPoint presentation (old format)', uasset: 'Unreal asset', unitypackage: 'Unity package' };
+
+function identify(bytes, ext) {
+    const start = String.fromCharCode(...bytes.subarray(0, 32));
+    const matches = pattern => pattern.length <= start.length && [...pattern].every((c, i) => c === '?' || c === start[i]);
+    const found = SIGNATURES.find(([pattern]) => matches(pattern));
+    return found ? found[1] : EXTENSION_KINDS[ext] || (ext ? `${ext.toUpperCase()} file` : 'Binary file');
+}
+
+// The bytes as a dump: offset, sixteen bytes in hexadecimal, and the same as characters.
+function hexDump(bytes) {
+    const lines = [], hex = n => n.toString(16).padStart(2, '0');
+    for (let at = 0; at < bytes.length; at += 16) {
+        const row = bytes.subarray(at, at + 16);
+        const left = [...row.subarray(0, 8)].map(hex).join(' '), right = [...row.subarray(8)].map(hex).join(' ');
+        const text = [...row].map(b => b >= 0x20 && b < 0x7f ? String.fromCharCode(b) : '.').join('');
+        lines.push(`${at.toString(16).padStart(8, '0')}  ${left.padEnd(23)}  ${right.padEnd(23)}  ${text}`);
+    }
+    return lines.join('\n');
+}
+
+// A file that is not text and of no kind there is a view for is not turned into text (which
+// would be a blob of rubbish): it is shown by what can be said about it, and how it begins.
+async function showBinary() {
+    const turn = renders, local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+    const [head, details] = await Promise.all([
+        fetch('/head/' + local).then(response => response.ok ? response.arrayBuffer() : Promise.reject(new Error('cannot read the file'))),
+        fetch('/stat/' + local).then(response => response.ok ? response.json() : {}).catch(() => ({})),
+    ]);
+    if (turn !== renders) return;
+    const bytes = new Uint8Array(head), kind = identify(bytes, state.ext);
+    const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
+    const attributes = ATTRIBUTES.filter(([bit]) => details.attributes & bit).map(([, name]) => name);
+    const zeros = bytes.length ? Math.round(bytes.reduce((n, b) => n + (b === 0), 0) / bytes.length * 100) : 0;
+    const strings = (String.fromCharCode(...bytes.subarray(0, 8192)).match(/[\x20-\x7e]{6,}/g) || []).slice(0, 12).map(s => s.length > 60 ? s.slice(0, 60) + '…' : s);
+    $('binary').replaceChildren(
+        make('div', 'bn-name', state.name), make('div', 'bn-path', state.path),
+        factList('bn-facts', [
+            ['Kind', kind], ['Size', formatSize(state.size) + (state.size >= 1024 ? ` (${state.size.toLocaleString('en-US')} bytes)` : '')],
+            ['Modified', formatDate(details.modified)], ['Created', formatDate(details.created)], ['Attributes', attributes.join(', ')],
+            ['Readable text', strings.join('  ·  ')],
+        ]),
+        make('div', 'bn-heading', bytes.length < state.size ? `The first ${formatSize(bytes.length)} of the file (${zeros} % zero bytes)` : `The whole file (${zeros} % zero bytes)`),
+        make('pre', 'bn-hex', hexDump(bytes)));
+    state.binaryKind = kind;
+    state.info = '';
+    show('binary');
+    $('binary').scrollTop = 0;
+}
+
+// --- thumbnails (for Total Commander's thumbnail view) --------------------------
+
+// Asked by the plugin's thumbnail thread, in a page of its own that shows nothing: draws a
+// small picture of a file and hands it back as a PNG (or as nothing, if there is none to be had).
+async function thumbnail(msg) {
+    let picture = '';
+    try {
+        const ext = (/\.([^.\\]+)$/.exec(msg.path) || ['', ''])[1].toLowerCase();
+        if (kindOf(ext) === 'model') {
+            picture = await modelThumbnail(msg.path, ext, msg.width, msg.height);
+        } else if (PHOTOSHOP.test(ext)) {   // the flattened picture stored in the file, on a checkerboard-free ground
+            await loadScript('vendor/ag-psd/bundle.js');
+            const response = await fetch(fileUrl(msg.path) + '?thumb' + msg.id, { cache: 'no-store' });
+            const psd = agPsd.readPsd(await response.arrayBuffer(), { skipLayerImageData: true, skipThumbnail: true });
+            if (psd.canvas) {
+                const scale = Math.min(1, msg.width / psd.canvas.width, msg.height / psd.canvas.height);
+                const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(psd.canvas.width * scale)), height: Math.max(1, Math.round(psd.canvas.height * scale)) });
+                const context = canvas.getContext('2d');
+                context.fillStyle = '#ffffff';
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                context.drawImage(psd.canvas, 0, 0, canvas.width, canvas.height);
+                picture = canvas.toDataURL('image/png');
+            }
+        }
+    } catch (e) {
+        post('log:no thumbnail for ' + msg.path + ': ' + (e && e.message || e));
+    }
+    post(`thumb:${msg.id}:${picture}`);
 }
 
 // --- office documents and fonts ------------------------------------------------
@@ -1665,7 +1825,8 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'message']) $(id).hidden = id !== pane;
+    if (pane !== 'binary') $('binary').replaceChildren();
     if (pane !== 'model') closeModel();
     if (pane !== 'archive') closeArchive();
     if (pane !== 'program') $('program').replaceChildren();
@@ -1678,7 +1839,7 @@ function show(pane) {
     if (pane !== 'media') closeMedia();
     if (pane !== 'document') closeDocument();
     if (pane === 'editor') editor.focus();
-    if (['preview', 'image', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive'].includes(pane)) $(pane).focus({ preventScroll: true });
+    if (['preview', 'image', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive', 'binary'].includes(pane)) $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -1730,6 +1891,8 @@ async function render() {
             await showMedia();
         } else if (state.kind === 'still') {
             await showStill();
+        } else if (state.kind === 'binary') {
+            await showBinary();
         } else if (state.kind === 'program') {
             await showProgram();
         } else if (state.kind === 'archive') {
@@ -1754,7 +1917,7 @@ async function render() {
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         post('log:' + state.name + ': ' + (e && e.stack || e));
         if (turn !== renders) return;
-        const text = hasRawView() || !(state.kind in FORMATTED || ['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive'].includes(state.kind));
+        const text = hasRawView() || !(state.kind in FORMATTED || ['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive', 'binary'].includes(state.kind));
         await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
@@ -1770,7 +1933,7 @@ async function load(msg) {
     const folder = msg.path.endsWith('\\');   // the plugin hands over folders with a trailing backslash
     state.name = msg.path.replace(/\\$/, '').split('\\').pop();
     state.ext = folder ? '' : (/\.([^.]+)$/.exec(state.name) || ['', ''])[1].toLowerCase();
-    state.kind = folder ? 'folder' : kindOf(state.ext);
+    state.kind = folder ? 'folder' : msg.binary ? 'binary' : kindOf(state.ext);   // binary: not text, and of no kind there is a view for
     state.size = msg.size;
     state.text = state.encoding = state.eol = '';
     state.textId = 0;
@@ -1821,6 +1984,8 @@ function updateStatus() {
     $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
     const rigged = file && state.pane === 'model' && model;
+    $('st-guides').hidden = !rigged;
+    $('st-guides').classList.toggle('on', state.showGuides);
     $('st-skeleton').hidden = !(rigged && model.skeleton);
     $('st-skeleton').classList.toggle('on', state.showSkeleton);
     $('st-skin').hidden = !(rigged && model.hasSkin);
@@ -1843,6 +2008,7 @@ function updateStatus() {
         state.pane === 'font' ? state.fontFormat : OFFICE_FORMATS[state.ext] ? OFFICE_FORMATS[state.ext] :
         state.pane === 'model' ? MODEL_FORMATS[state.ext] : state.pane === 'program' ? state.programKind :
         state.pane === 'archive' ? ARCHIVE_FORMATS[state.ext] || 'Archive' :
+        state.pane === 'binary' ? state.binaryKind :
         state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
@@ -1874,6 +2040,7 @@ $('st-checker').addEventListener('click', () => setChecker(!state.checker));
 $('st-fit').addEventListener('click', () => setFit(!state.fit));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
+$('st-guides').addEventListener('click', () => setModelGuides(!state.showGuides));
 $('st-skeleton').addEventListener('click', () => setModelParts(!state.showSkeleton, state.showSkin));
 $('st-skin').addEventListener('click', () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin));   // without its skin, the skeleton at least
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
@@ -1883,7 +2050,7 @@ $('st-zoom').addEventListener('click', () => zoomImage(0));
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => ['preview', 'image', 'office', 'font', 'media', 'program'].includes(state.pane) ? $(state.pane) :
+const scroller = () => ['preview', 'image', 'office', 'font', 'media', 'program', 'binary'].includes(state.pane) ? $(state.pane) :
     ['table', 'folder', 'archive'].includes(state.pane) ? $(state.pane).querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
@@ -1949,7 +2116,7 @@ function selectedText() {
 function selectAll() {
     if (state.pane === 'editor') editor.selectAll();
     else if (state.pane === 'preview') getSelection().selectAllChildren($('article'));
-    else if (['office', 'font', 'program'].includes(state.pane)) getSelection().selectAllChildren($(state.pane));
+    else if (['office', 'font', 'program', 'binary'].includes(state.pane)) getSelection().selectAllChildren($(state.pane));
 }
 
 // --- keyboard and mouse ------------------------------------------------------
@@ -1965,7 +2132,7 @@ window.addEventListener('keydown', e => {
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
     if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
-    if (state.pane === 'model' && model && key === 'home') return model.controls.reset(), done();   // back to the first view
+    if (state.pane === 'model' && model && key === 'home') return model.home(), done();   // back to the first view
     if (state.pane === 'model' && model && model.mixer && key === ' ' && !e.ctrlKey) return setModelPlaying(!model.playing), done();
     const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
     if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
@@ -1995,6 +2162,7 @@ const handlers = {
         applyFont();
     },
     load,
+    thumbnail,
     clear,
     error(msg) { state.id = state.loadedId = 0; renders++; showMessage(msg.text); updateStatus(); },
     params(msg) {   // Lister options changed (W toggles word wrap, F fit to window)
@@ -2008,7 +2176,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, get table() { return table; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

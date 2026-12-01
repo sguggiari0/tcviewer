@@ -6,7 +6,8 @@ PROGRAMS='exe|dll|sys|ocx|cpl|scr|wlx|wlx64'
 ARCHIVES='zip|cbz|jar|7z|rar|tar|gz|tgz|bz2|xz|cab|iso'
 
 # expected <path>: the start of the harness's result line for the item, "DECLINED" if the plugin
-# must leave it to Total Commander. Files under build/corpus/ are fakes (not what their extension
+# must leave it to Total Commander (little is: any other binary file is shown as a dump).
+# Files under build/corpus/ are fakes (not what their extension
 # says) and must be declined.
 expected() {
     local f="$1" name="${1##*/}" ext=""
@@ -37,8 +38,10 @@ expected() {
         echo SHOWN
     elif [ "$(head -c 5 "$f" | tr -d '\0')" != "%PDF-" ] && ! head -c 8192 "$f" | grep -qaP '\x00'; then
         echo SHOWN
+    elif echo "$ext" | grep -qiE "^(wma|mid|midi|asf|3gp|flv|vob|m2ts|mts|ts)$"; then
+        echo DECLINED   # binary, and of a kind Total Commander plays itself
     else
-        echo DECLINED
+        echo 'SHOWN "binary '
     fi
 }
 

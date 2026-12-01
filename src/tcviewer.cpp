@@ -28,6 +28,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -169,14 +170,19 @@ Globals& G() {
 }
 
 void Log(const wchar_t* fmt, ...) {
-    if (G().cfg.logFile.empty()) return;
+    // The file named in tcviewer.ini (read on first use for viewing) or in TCVIEWER_LOG (which
+    // also serves the thumbnail thread, where nothing may have been read yet).
+    std::wstring file = G().cfg.logFile;
+    wchar_t named[MAX_PATH];
+    if (file.empty() && GetEnvironmentVariableW(L"TCVIEWER_LOG", named, ARRAYSIZE(named))) file = named;
+    if (file.empty()) return;
     wchar_t buf[2048];
     va_list args;
     va_start(args, fmt);
     _vsnwprintf(buf, ARRAYSIZE(buf) - 1, fmt, args);
     va_end(args);
     buf[ARRAYSIZE(buf) - 1] = 0;
-    if (FILE* f = _wfopen(G().cfg.logFile.c_str(), L"ab")) {
+    if (FILE* f = _wfopen(file.c_str(), L"ab")) {
         fprintf(f, "%8llu  %s\n", GetTickCount64() - G().t0, Utf8(buf).c_str());
         fclose(f);
     }
@@ -196,6 +202,7 @@ struct View {
     bool sentDark = false;     // Total Commander's dark mode as last told to the page
     std::wstring drives;       // letters of the drives that are mapped to host names for streaming
     std::wstring file;
+    bool binary = false;       // `file` is of no kind the plugin knows: shown as what it is, bytes
     ULONGLONG size = 0;        // of `file`, in bytes
     int flags = 0;
     int loadId = 0;
@@ -225,8 +232,8 @@ void SendLoad(View& v) {
         PostJson(v, L"{\"type\":\"error\",\"text\":\"The viewer crashed while showing this file.\"}");
         return;
     }
-    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"size\":%llu,\"wrap\":%ls,\"fit\":%ls,\"path\":", v.loadId, v.size,
-                       (v.flags & lcp_wraptext) ? L"true" : L"false", (v.flags & lcp_fittowindow) ? L"true" : L"false") +
+    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"size\":%llu,\"binary\":%ls,\"wrap\":%ls,\"fit\":%ls,\"path\":", v.loadId, v.size,
+                       v.binary ? L"true" : L"false", (v.flags & lcp_wraptext) ? L"true" : L"false", (v.flags & lcp_fittowindow) ? L"true" : L"false") +
                     Json(v.file) + L"}");
 }
 
@@ -296,6 +303,8 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   icon/<path>    the file's icon, as PNG
 //   pe/<path>      what a program file says about itself, as JSON
 //   archive/<path> what is in an archive, as JSON
+//   head/<path>    the first 16 KB of a file
+//   stat/<path>    size, dates and attributes of a file, as JSON
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
 struct Target {
     std::wstring route, path;
@@ -313,7 +322,7 @@ Target ParseUrl(const std::wstring& url) {
     p.erase(0, slash + 1);
     if (route == L"app") return {route, g_dir + L"app\\" + p};
     if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media" &&
-        route != L"thumb" && route != L"icon" && route != L"pe" && route != L"archive")
+        route != L"thumb" && route != L"icon" && route != L"pe" && route != L"archive" && route != L"head" && route != L"stat")
         return {};
     if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
     if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return {route, p};   // from "C:\" on
@@ -873,14 +882,18 @@ void FinishJob(Job* job) {
     delete job;
 }
 
-void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
+// `direct`: answer only what can be answered at once (the thumbnail thread, which has no
+// use for the rest).
+void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direct = false) {
     ComPtr<ICoreWebView2WebResourceRequest> request;
     LPWSTR uri = nullptr;
     if (!v.env || FAILED(args->get_Request(&request)) || FAILED(request->get_Uri(&uri))) return;
     Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
 
-    if (target.route != L"app" && target.route != L"file" && target.route != L"info" && !target.path.empty()) {   // all that can take long
+    const bool quick = target.route == L"app" || target.route == L"file" || target.route == L"info" || target.route == L"head" || target.route == L"stat";
+    if (!quick && !target.path.empty()) {   // all that can take long
+        if (direct) return Respond(v.env.Get(), args, nullptr, L"");
         Job* job = new Job{target, v.epoch, v.epoch->load(), {}, v.env, args, nullptr};
         HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, JobThread, job, 0, nullptr) : nullptr;
         if (thread)
@@ -891,7 +904,24 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
     }
     ComPtr<IStream> body;
     const wchar_t* type = L"application/json";
-    if (target.route == L"info") {
+    if (target.route == L"head") {
+        std::string head(16384, '\0');
+        DWORD got = 0;
+        HANDLE file = CreateFileW(target.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            if (ReadFile(file, head.data(), (DWORD)head.size(), &got, nullptr)) body.Attach(SHCreateMemStream((const BYTE*)head.data(), got));
+            CloseHandle(file);
+        }
+        type = L"application/octet-stream";
+    } else if (target.route == L"stat") {
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (GetFileAttributesExW(target.path.c_str(), GetFileExInfoStandard, &info)) {
+            std::string json = Utf8(Format(L"{\"size\":%llu,\"modified\":%lld,\"created\":%lld,\"attributes\":%lu}",
+                                           (ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow, UnixMs(info.ftLastWriteTime), UnixMs(info.ftCreationTime),
+                                           info.dwFileAttributes));
+            body.Attach(SHCreateMemStream((const BYTE*)json.data(), (UINT)json.size()));
+        }
+    } else if (target.route == L"info") {
         std::string json = Utf8(ImageInfo(target.path));
         if (!json.empty()) body.Attach(SHCreateMemStream((const BYTE*)json.data(), (UINT)json.size()));
     } else if (!target.path.empty()) {
@@ -1362,7 +1392,10 @@ std::wstring RequestedPath(const wchar_t* file) {
 // Whether the plugin shows this file: folders, media, documents and images it can show, and text,
 // of a reasonable size.
 // Everything else is left to Total Commander's own viewer. Also gives the file's size.
-bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
+// `binary` is set for a file that is not text and of no kind the plugin knows: such a file is
+// shown as what can be said about it and the bytes it starts with.
+bool Acceptable(const wchar_t* path, ULONGLONG* fileSize, bool* binary) {
+    *binary = false;
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     DWORD attributes = GetFileAttributesW(path);
@@ -1412,10 +1445,13 @@ bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
         return *fileSize <= G().cfg.maxImageBytes && OpenImage(path, wic, frame);
     }
 
-    if (*fileSize > G().cfg.maxBytes) return false;
     bool utf16 = n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
     bool pdf = n >= 5 && !memcmp(head, "%PDF-", 5);   // may contain no NUL at all, but is not for reading
-    return utf16 || (!pdf && !memchr(head, 0, n));
+    if (utf16 || (!pdf && !memchr(head, 0, n))) return *fileSize <= G().cfg.maxBytes;   // text; a very large one is for Total Commander's Lister
+    // Anything else. Not what Total Commander plays itself: that stays with its player.
+    if (HasExtension(path, {L".wma", L".mid", L".midi", L".rmi", L".asf", L".3gp", L".flv", L".vob", L".m2ts", L".mts", L".ts"})) return false;
+    *binary = true;
+    return true;
 }
 
 // The page builds URLs from the path, so hand it a plain one (no \\?\ prefix).
@@ -1426,7 +1462,8 @@ std::wstring PlainPath(const wchar_t* path) {
     return p;
 }
 
-void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags) {
+void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool binary) {
+    v.binary = binary;
     v.file = PlainPath(file);
     if (PathIsDirectoryW(file) && v.file.back() != L'\\') v.file += L'\\';   // the page tells a folder by this
     ++*v.epoch;
@@ -1445,6 +1482,272 @@ View* FindView(HWND listWin) {
     return it != G().hosts.end() ? it->second.get() : nullptr;
 }
 
+// --- thumbnails ------------------------------------------------------------------
+
+// Total Commander's thumbnail view asks the plugin for a small picture of a file
+// (ListGetPreviewBitmap), and wants it at once. Pictures of 3D models and Photoshop files are
+// drawn by the web app, which takes a moment and answers later. So there is a thread of its
+// own with a WebView2 of its own that nobody sees: the caller hands it the request and waits
+// for the answer, without anything having to run meanwhile on the thread that asked. The
+// viewing part of the plugin (Total Commander's main thread) is not involved.
+struct ThumbRequest {
+    std::wstring path;
+    int width = 0, height = 0, id = 0;
+    HANDLE done = nullptr;                 // set when `picture` holds the answer
+    HBITMAP picture = nullptr;
+    std::atomic<bool> abandoned{false};    // the caller gave up waiting: nobody takes the picture
+};
+using ThumbRequestPtr = std::shared_ptr<ThumbRequest>;
+
+struct Thumbs {
+    std::mutex lock;
+    std::deque<ThumbRequestPtr> waiting;
+    DWORD thread = 0;       // 0: not started
+    bool failed = false;    // no WebView2 to be had
+};
+Thumbs& T() {
+    static Thumbs* t = new Thumbs;
+    return *t;
+}
+const UINT WM_THUMB_WAKE = WM_APP + 2;
+
+bool IsModel(const wchar_t* path) {
+    return HasExtension(path, {L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf", L".usd", L".usda", L".usdc", L".usdz",
+                               L".x3d", L".x", L".wrl", L".step", L".stp"});
+}
+
+std::string Base64Decode(const std::wstring& text, size_t from) {
+    std::string bytes;
+    unsigned buffer = 0;
+    int bits = 0;
+    for (size_t i = from; i < text.size(); i++) {
+        wchar_t c = text[i];
+        int v = c >= L'A' && c <= L'Z' ? c - L'A' : c >= L'a' && c <= L'z' ? c - L'a' + 26 : c >= L'0' && c <= L'9' ? c - L'0' + 52 : c == L'+' ? 62 : c == L'/' ? 63 : -1;
+        if (v < 0) continue;
+        buffer = buffer << 6 | (unsigned)v;
+        if ((bits += 6) >= 8) bytes += (char)(buffer >> (bits -= 8) & 0xFF);
+    }
+    return bytes;
+}
+
+// A PNG file in memory as a bitmap of exactly its size (what Total Commander takes).
+HBITMAP BitmapFromPng(const std::string& png) {
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    ComPtr<IStream> stream;
+    UINT width = 0, height = 0;
+    stream.Attach(SHCreateMemStream((const BYTE*)png.data(), (UINT)png.size()));
+    if (!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) || FAILED(decoder->GetFrame(0, &frame)) ||
+        FAILED(wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(converter->GetSize(&width, &height)) || !width || !height || width > 4096 || height > 4096)
+        return nullptr;
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = (LONG)width;
+    info.bmiHeader.biHeight = -(LONG)height;   // top down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* pixels = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (bitmap && FAILED(converter->CopyPixels(nullptr, width * 4, width * height * 4, (BYTE*)pixels))) {
+        DeleteObject(bitmap);
+        bitmap = nullptr;
+    }
+    return bitmap;
+}
+
+// The thread that draws thumbnails: its own WebView2 with the web app in it, fed one request
+// at a time.
+DWORD WINAPI ThumbThread(void*) {
+    HMODULE pinned;   // this thread never ends: the module must stay
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&ThumbThread, &pinned);
+    MSG msg;
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);   // makes the thread's message queue
+    static View& view = *new View;   // only ever touched on this thread; never destroyed (see Globals)
+    static ThumbRequestPtr current;   // the request the page is working on
+    static ULONGLONG since = 0;
+    static int sequence = 0;
+    static auto fail = [] {
+        std::lock_guard<std::mutex> guard(T().lock);
+        T().failed = true;
+        for (auto& request : T().waiting) SetEvent(request->done);
+        T().waiting.clear();
+    };
+    static auto next = [] {   // hands the page the next request, if it is free
+        if (current || !view.ready) return;
+        {
+            std::lock_guard<std::mutex> guard(T().lock);
+            while (!T().waiting.empty() && T().waiting.front()->abandoned) T().waiting.pop_front();
+            if (T().waiting.empty()) return;
+            current = T().waiting.front();
+            T().waiting.pop_front();
+        }
+        current->id = ++sequence;
+        since = GetTickCount64();
+        PostJson(view, Format(L"{\"type\":\"thumbnail\",\"id\":%d,\"width\":%d,\"height\":%d,\"path\":", current->id, current->width, current->height) +
+                           Json(current->path) + L"}");
+    };
+    static auto finish = [](HBITMAP picture) {
+        if (!current) return;
+        if (current->abandoned) {
+            if (picture) DeleteObject(picture);
+        } else {
+            current->picture = picture;
+        }
+        SetEvent(current->done);
+        current.reset();
+    };
+
+    HWND window = nullptr;
+    HMODULE loader = nullptr;
+    CreateEnvironmentFn create = nullptr;
+    wchar_t data[MAX_PATH];
+    std::wstring userData;
+    PWSTR local = nullptr;
+    // A profile of its own, next to the one for viewing: WebView2 lets a profile be used from one
+    // thread of a process only (creating the control fails with ERROR_INVALID_STATE otherwise).
+    if (GetEnvironmentVariableW(L"TCVIEWER_DATA", data, ARRAYSIZE(data))) {
+        userData = data;
+    } else if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) {
+        userData = std::wstring(local) + L"\\TCViewer\\WebView2";
+        CoTaskMemFree(local);
+    }
+    if (!userData.empty()) userData += L"-thumbnails";
+    bool ok = !userData.empty() && SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) &&
+              (loader = LoadLibraryW((g_dir + L"WebView2Loader.dll").c_str())) != nullptr &&
+              (create = (CreateEnvironmentFn)(void*)GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")) != nullptr &&
+              (window = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 480, 480, nullptr, nullptr, g_inst, nullptr)) != nullptr;
+    if (ok) {
+        auto controllerMade = [](HRESULT hr, ICoreWebView2Controller* controller) -> HRESULT {
+            if (FAILED(hr) || !controller || FAILED(controller->get_CoreWebView2(&view.web))) return Log(L"thumbnails: no WebView2 control (0x%08X)", (unsigned)hr), fail(), S_OK;
+            view.ctrl = controller;
+            EventRegistrationToken token;
+            ComPtr<ICoreWebView2Settings> settings;
+            if (SUCCEEDED(view.web->get_Settings(&settings))) {
+                settings->put_AreDevToolsEnabled(FALSE);
+                settings->put_AreHostObjectsAllowed(FALSE);
+                settings->put_AreDefaultContextMenusEnabled(FALSE);
+            }
+            view.web->AddWebResourceRequestedFilter((std::wstring(kOrigin) + L"*").c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            view.web->add_WebResourceRequested(
+                MakeCallback<ICoreWebView2WebResourceRequestedEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
+                        Serve(view, args, true);
+                        return S_OK;
+                    }).Get(), &token);
+            view.web->add_WebMessageReceived(
+                MakeCallback<ICoreWebView2WebMessageReceivedEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                        LPWSTR raw = nullptr;
+                        if (FAILED(args->TryGetWebMessageAsString(&raw)) || !raw) return S_OK;
+                        std::wstring message = raw;
+                        CoTaskMemFree(raw);
+                        if (message == L"ready") {
+                            view.ready = true;
+                            next();
+                        } else if (message.compare(0, 6, L"thumb:") == 0) {   // thumb:<id>:data:image/png;base64,<data>, or nothing after the id
+                            size_t colon = message.find(L':', 6), comma = message.find(L',', 6);
+                            if (current && colon != std::wstring::npos && _wtoi(message.c_str() + 6) == current->id) {
+                                finish(comma != std::wstring::npos ? BitmapFromPng(Base64Decode(message, comma + 1)) : nullptr);
+                                next();
+                            }
+                        } else if (message.compare(0, 4, L"log:") == 0) {
+                            Log(L"thumbnails: %ls", message.c_str() + 4);
+                        }
+                        return S_OK;
+                    }).Get(), &token);
+            view.web->add_NewWindowRequested(
+                MakeCallback<ICoreWebView2NewWindowRequestedEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                        args->put_Handled(TRUE);
+                        return S_OK;
+                    }).Get(), &token);
+            view.web->add_ProcessFailed(
+                MakeCallback<ICoreWebView2ProcessFailedEventHandler>(
+                    [](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
+                        view.ready = false;   // the page died on a file: answer "no picture", and start it again
+                        finish(nullptr);
+                        if (view.web) view.web->Reload();
+                        return S_OK;
+                    }).Get(), &token);
+            RECT bounds = {0, 0, 480, 480};
+            view.ctrl->put_Bounds(bounds);
+            view.ctrl->put_IsVisible(TRUE);   // in a window that is never shown; a hidden page would be slowed down
+            view.web->Navigate(kAppUrl);
+            return S_OK;
+        };
+        auto environmentMade = [window, controllerMade](HRESULT hr, ICoreWebView2Environment* environment) -> HRESULT {
+            if (FAILED(hr) || !environment) return Log(L"thumbnails: no WebView2 environment (0x%08X)", (unsigned)hr), fail(), S_OK;
+            view.env = environment;
+            if (FAILED(environment->CreateCoreWebView2Controller(window, MakeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(controllerMade).Get()))) fail();
+            return S_OK;
+        };
+        ok = SUCCEEDED(create(nullptr, userData.c_str(), nullptr, MakeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(environmentMade).Get()));
+    }
+    if (!ok) {
+        Log(L"thumbnails: cannot start (profile %d, loader %d, entry %d, window %d, error %lu)", !userData.empty(), loader != nullptr, create != nullptr, window != nullptr, GetLastError());
+        fail();
+    }
+
+    SetTimer(nullptr, 0, 1000, nullptr);   // to notice a request the page does not answer
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.hwnd == nullptr && msg.message == WM_THUMB_WAKE) {
+            next();
+        } else if (msg.hwnd == nullptr && msg.message == WM_TIMER) {
+            if (current && GetTickCount64() - since > 7000) {
+                Log(L"thumbnails: no answer for %ls", current->path.c_str());
+                finish(nullptr);
+                next();
+            }
+        } else {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    return 0;
+}
+
+// The thumbnail of a file, or null if the plugin has none to offer (then Total Commander
+// shows what it has itself: Windows' thumbnail, or the icon). Called on any thread.
+HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!file || width < 8 || height < 8 || !(IsModel(file) || HasExtension(file, {L".psd", L".psb"}))) return nullptr;
+    if (!GetFileAttributesExW(file, GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return nullptr;
+    if (((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) > (64ull << 20)) return nullptr;   // would take too long
+    auto request = std::make_shared<ThumbRequest>();
+    request->path = PlainPath(file);
+    request->width = std::min(width, 1024);
+    request->height = std::min(height, 1024);
+    request->done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!request->done) return nullptr;
+    {
+        std::lock_guard<std::mutex> guard(T().lock);
+        if (!T().thread && !T().failed) {
+            HANDLE thread = CreateThread(nullptr, 0, ThumbThread, nullptr, 0, &T().thread);
+            if (thread) CloseHandle(thread);
+            else T().failed = true;
+        }
+        if (T().failed) {
+            CloseHandle(request->done);
+            return nullptr;
+        }
+        T().waiting.push_back(request);
+    }
+    for (int tries = 0; tries < 50 && !PostThreadMessageW(T().thread, WM_THUMB_WAKE, 0, 0); tries++) Sleep(10);   // until the thread has its queue
+    // The first picture includes starting the WebView2; a later one that takes this long is given up.
+    const ULONGLONG asked = GetTickCount64();
+    if (WaitForSingleObject(request->done, 9000) != WAIT_OBJECT_0) request->abandoned = true;
+    Log(L"thumbnail of %ls, %dx%d: %ls after %llu ms (thread %lu)", file, width, height, request->abandoned ? L"given up" : request->picture ? L"drawn" : L"none",
+        GetTickCount64() - asked, GetCurrentThreadId());
+    HBITMAP picture = request->abandoned ? nullptr : request->picture;
+    if (!request->abandoned) CloseHandle(request->done);   // an abandoned request keeps its event: the thread may still set it
+    return picture;
+}
+
 }  // namespace
 
 // --- Total Commander lister plugin interface ---------------------------------
@@ -1453,7 +1756,8 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     ULONGLONG size = 0;
     if (!Init()) return nullptr;
     std::wstring path = RequestedPath(file);
-    if (!Acceptable(path.c_str(), &size)) {
+    bool binary = false;
+    if (!Acceptable(path.c_str(), &size, &binary)) {
         Log(L"declined %ls", file);
         return nullptr;
     }
@@ -1472,7 +1776,7 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     if (!v) v = std::make_shared<View>();
     G().hosts[hwnd] = v;
     Attach(v, hwnd);
-    ShowFile(*v, path.c_str(), size, flags);
+    ShowFile(*v, path.c_str(), size, flags, binary);
     if (!reused) CreateWebView(v);
     SetTimer(G().park, kWarmTimer, 1000, nullptr);   // have another view ready for the next window
     return hwnd;
@@ -1487,11 +1791,12 @@ EXPORT int __stdcall ListLoadNextW(HWND, HWND listWin, WCHAR* file, int flags) {
     ULONGLONG size = 0;
     if (!v) return LISTPLUGIN_ERROR;
     std::wstring path = RequestedPath(file);
-    if (!Acceptable(path.c_str(), &size)) {
+    bool binary = false;
+    if (!Acceptable(path.c_str(), &size, &binary)) {
         Log(L"declined %ls", file);
         return LISTPLUGIN_ERROR;
     }
-    ShowFile(*v, path.c_str(), size, flags);
+    ShowFile(*v, path.c_str(), size, flags, binary);
     return LISTPLUGIN_OK;
 }
 
@@ -1501,6 +1806,15 @@ EXPORT int __stdcall ListLoadNext(HWND parent, HWND listWin, char* file, int fla
 
 EXPORT void __stdcall ListCloseWindow(HWND listWin) {
     DestroyWindow(listWin);   // HostProc parks or closes the view on WM_DESTROY
+}
+
+// For the thumbnail view: a picture of the file, or null for "use your own".
+EXPORT HBITMAP __stdcall ListGetPreviewBitmapW(WCHAR* file, int width, int height, char*, int) {
+    return PreviewBitmap(file, width, height);
+}
+
+EXPORT HBITMAP __stdcall ListGetPreviewBitmap(char* file, int width, int height, char* content, int length) {
+    return ListGetPreviewBitmapW(Wide(file, CP_ACP).data(), width, height, content, length);
 }
 
 EXPORT void __stdcall ListGetDetectString(char* detectString, int maxlen) {
