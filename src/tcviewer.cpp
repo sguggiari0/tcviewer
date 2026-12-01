@@ -15,6 +15,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "WebView2.h"
 #include "WebView2Iids.h"
@@ -42,7 +44,7 @@ const wchar_t kHostClass[] = L"TCViewerHost";
 // Extensions offered to Total Commander by default. TC stores the resulting detect
 // string in wincmd.ini, where it can be edited (Configuration > Plugins > Lister).
 // Most important first: the string is cut off where TC's buffer (2 KB) ends.
-// Not in the list on purpose: HTML and SVG, which are to get rendered views of their own.
+// Not in the list on purpose: HTML, which is to get a rendered view of its own.
 const char* const kExtensions[] = {
     // text
     "TXT", "LOG", "TODO", "MD", "MARKDOWN",
@@ -50,6 +52,9 @@ const char* const kExtensions[] = {
     "PY", "PYW", "PYI", "LUA", "LUAU", "JS", "MJS", "CJS", "TS", "MTS", "CTS", "JSX", "TSX",
     "PS1", "PSM1", "PSD1", "BAT", "CMD",
     "H", "HPP", "HH", "HXX", "C", "CC", "CPP", "CXX", "INL",
+    // images (.svg is here too: shown as an image, with its source one click away)
+    "PNG", "JPG", "JPEG", "JFIF", "GIF", "BMP", "ICO", "WEBP", "AVIF", "SVG", "TIF", "TIFF",
+    "HEIC", "HEIF", "PSD", "PSB", "APNG", "JXR",
     // data and configuration
     "CSV", "TSV", "JSON", "JSONC", "JSON5", "JSONL", "NDJSON", "YAML", "YML", "TOML",
     "XML", "XSD", "XSL", "XSLT", "PLIST", "INI", "CFG", "CONF", "PROPERTIES", "ENV",
@@ -152,6 +157,7 @@ struct Config {
     std::wstring fontFamily = L"Consolas";
     int fontSize = 10;         // pt
     ULONGLONG maxBytes = 32ull << 20;
+    ULONGLONG maxImageBytes = 256ull << 20;
     bool keepWarm = true;      // keep one WebView2 alive between files for instant previews
     bool devTools = false;
     std::wstring background = L"auto";   // auto = Total Commander's panel colour, #rrggbb, or theme
@@ -207,6 +213,7 @@ struct View {
     bool retried = false;
     bool sentDark = false;     // Total Commander's dark mode as last told to the page
     std::wstring file;
+    ULONGLONG size = 0;        // of `file`, in bytes
     int flags = 0;
     int loadId = 0;
     std::wstring error;        // why there is no WebView2; painted by the host window
@@ -233,8 +240,9 @@ void SendLoad(View& v) {
         PostJson(v, L"{\"type\":\"error\",\"text\":\"The viewer crashed while showing this file.\"}");
         return;
     }
-    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"wrap\":%ls,\"path\":", v.loadId,
-                       (v.flags & lcp_wraptext) ? L"true" : L"false") + Json(v.file) + L"}");
+    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"size\":%llu,\"wrap\":%ls,\"fit\":%ls,\"path\":", v.loadId, v.size,
+                       (v.flags & lcp_wraptext) ? L"true" : L"false", (v.flags & lcp_fittowindow) ? L"true" : L"false") +
+                    Json(v.file) + L"}");
 }
 
 // One of Total Commander's own colours, from the [Colors] or [ColorsDark] section of wincmd.ini,
@@ -285,28 +293,40 @@ std::wstring PercentDecode(const std::wstring& s) {
     return Wide(bytes.c_str(), CP_UTF8);
 }
 
-// Maps a request URL to a local path ("" if the URL is not one of ours).
-std::wstring UrlToPath(const std::wstring& url) {
+// What a request URL asks for:
+//   app/<file>     a file of the web app
+//   file/<path>    a local file as it is
+//   info/<path>    details of an image file, as JSON
+//   png/<path>     an image file converted to PNG (for formats the browser cannot decode)
+// with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
+struct Target {
+    std::wstring route, path;
+};
+Target ParseUrl(const std::wstring& url) {
     const size_t origin = ARRAYSIZE(kOrigin) - 1;
-    if (url.compare(0, origin, kOrigin) != 0) return L"";
+    if (url.compare(0, origin, kOrigin) != 0) return {};
     std::wstring p = PercentDecode(url.substr(origin, url.find_first_of(L"?#", origin) - origin));
     for (wchar_t& c : p)
         if (c == L'/') c = L'\\';
-    if ((L"\\" + p + L"\\").find(L"\\..\\") != std::wstring::npos) return L"";
-    if (p.compare(0, 4, L"app\\") == 0) return g_dir + p;
-    if (p.compare(0, 5, L"file\\") != 0) return L"";
-    p.erase(0, 5);
-    if (p.compare(0, 4, L"UNC\\") == 0) return L"\\\\" + p.substr(4);
-    if (p.size() > 3 && p[1] == L':' && p[2] == L'\\') return p;
-    return L"";
+    if ((L"\\" + p + L"\\").find(L"\\..\\") != std::wstring::npos) return {};
+    size_t slash = p.find(L'\\');
+    if (slash == std::wstring::npos) return {};
+    std::wstring route = p.substr(0, slash);
+    p.erase(0, slash + 1);
+    if (route == L"app") return {route, g_dir + L"app\\" + p};
+    if (route != L"file" && route != L"info" && route != L"png") return {};
+    if (p.compare(0, 4, L"UNC\\") == 0) return {route, L"\\\\" + p.substr(4)};
+    if (p.size() > 3 && p[1] == L':' && p[2] == L'\\') return {route, p};
+    return {};
 }
 
 const wchar_t* MimeType(const std::wstring& path) {
     static const struct { const wchar_t* ext; const wchar_t* type; } kTypes[] = {
         {L".html", L"text/html; charset=utf-8"}, {L".js", L"text/javascript; charset=utf-8"},
         {L".css", L"text/css; charset=utf-8"},   {L".svg", L"image/svg+xml"},
-        {L".png", L"image/png"},   {L".jpg", L"image/jpeg"}, {L".jpeg", L"image/jpeg"},
-        {L".gif", L"image/gif"},   {L".webp", L"image/webp"}, {L".bmp", L"image/bmp"},
+        {L".png", L"image/png"},   {L".apng", L"image/apng"}, {L".jpg", L"image/jpeg"},
+        {L".jpeg", L"image/jpeg"}, {L".jfif", L"image/jpeg"}, {L".gif", L"image/gif"},
+        {L".webp", L"image/webp"}, {L".avif", L"image/avif"}, {L".bmp", L"image/bmp"},
         {L".ico", L"image/x-icon"},
     };
     const wchar_t* ext = PathFindExtensionW(path.c_str());
@@ -315,22 +335,130 @@ const wchar_t* MimeType(const std::wstring& path) {
     return L"application/octet-stream";
 }
 
+// --- images, by way of the Windows Imaging Component (the codecs installed in Windows) ----
+
+// Opens an image file; false if Windows has no codec for it.
+bool OpenImage(const std::wstring& path, ComPtr<IWICImagingFactory>& wic, ComPtr<IWICBitmapFrameDecode>& frame,
+               UINT* frames = nullptr) {
+    ComPtr<IWICBitmapDecoder> decoder;
+    return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+           SUCCEEDED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+           (!frames || SUCCEEDED(decoder->GetFrameCount(frames))) && SUCCEEDED(decoder->GetFrame(0, &frame));
+}
+
+// What Windows knows about an image file, as JSON; "" if it has no codec for it.
+std::wstring ImageInfo(const std::wstring& path) {
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICComponentInfo> component;
+    ComPtr<IWICPixelFormatInfo2> format;
+    UINT frames = 1, width = 0, height = 0, bits = 0, channels = 0, length = 0;
+    double dpiX = 0, dpiY = 0;
+    BOOL alpha = FALSE;
+    WICPixelFormatGUID pixelFormat = {};
+    wchar_t name[128] = L"";
+    if (!OpenImage(path, wic, frame, &frames)) return L"";
+    frame->GetSize(&width, &height);
+    frame->GetResolution(&dpiX, &dpiY);
+    if (SUCCEEDED(frame->GetPixelFormat(&pixelFormat)) && SUCCEEDED(wic->CreateComponentInfo(pixelFormat, &component)) &&
+        SUCCEEDED(component.As(&format))) {
+        format->GetFriendlyName(ARRAYSIZE(name), name, &length);
+        format->GetBitsPerPixel(&bits);
+        format->GetChannelCount(&channels);
+        format->SupportsTransparency(&alpha);
+    }
+    return Format(L"{\"width\":%u,\"height\":%u,\"frames\":%u,\"dpi\":%d,\"bitsPerPixel\":%u,\"channels\":%u,\"alpha\":%ls,\"pixelFormat\":",
+                  width, height, frames, (int)(dpiX + 0.5), bits, channels, alpha ? L"true" : L"false") + Json(name) + L"}";
+}
+
+// Decodes the first frame of an image and encodes it as PNG.
+bool ConvertToPng(const std::wstring& path, std::vector<BYTE>& png) {
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> out;
+    ComPtr<IStream> stream;
+    UINT width = 0, height = 0;
+    WICPixelFormatGUID pixelFormat = {};
+    HGLOBAL memory = nullptr;
+    STATSTG stat = {};
+    if (!OpenImage(path, wic, frame) || FAILED(frame->GetSize(&width, &height)) || FAILED(frame->GetPixelFormat(&pixelFormat)) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+        FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) || FAILED(encoder->CreateNewFrame(&out, nullptr)) ||
+        FAILED(out->Initialize(nullptr)) || FAILED(out->SetSize(width, height)) ||
+        FAILED(out->SetPixelFormat(&pixelFormat)) ||   // the encoder picks the nearest format PNG has
+        FAILED(out->WriteSource(frame.Get(), nullptr)) || FAILED(out->Commit()) || FAILED(encoder->Commit()) ||
+        FAILED(GetHGlobalFromStream(stream.Get(), &memory)) || FAILED(stream->Stat(&stat, STATFLAG_NONAME)))
+        return false;
+    const BYTE* data = (const BYTE*)GlobalLock(memory);
+    if (!data) return false;
+    png.assign(data, data + (size_t)stat.cbSize.QuadPart);
+    GlobalUnlock(memory);
+    return true;
+}
+
+void Respond(ICoreWebView2Environment* env, ICoreWebView2WebResourceRequestedEventArgs* args, IStream* body, const wchar_t* type) {
+    std::wstring headers = std::wstring(L"Cache-Control: no-store\r\nContent-Type: ") + (body ? type : L"text/plain");
+    ComPtr<ICoreWebView2WebResourceResponse> response;
+    if (SUCCEEDED(env->CreateWebResourceResponse(body, body ? 200 : 404, body ? L"OK" : L"Not Found", headers.c_str(), &response)))
+        args->put_Response(response.Get());
+}
+
+// A conversion to PNG can take seconds for a large image, so it runs on a thread of its own
+// while the request is deferred; the answer is then given back on the UI thread (WM_CONVERTED).
+const UINT WM_CONVERTED = WM_APP + 1;
+struct Conversion {
+    std::wstring path;
+    std::vector<BYTE> png;
+    ComPtr<ICoreWebView2Environment> env;
+    ComPtr<ICoreWebView2WebResourceRequestedEventArgs> args;
+    ComPtr<ICoreWebView2Deferral> deferral;
+};
+
+DWORD WINAPI ConvertThread(void* param) {
+    Conversion* job = (Conversion*)param;
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (!ConvertToPng(job->path, job->png)) job->png.clear();
+    if (SUCCEEDED(com)) CoUninitialize();
+    PostMessageW(G().park, WM_CONVERTED, 0, (LPARAM)job);
+    return 0;
+}
+
+void FinishConversion(Conversion* job) {
+    ComPtr<IStream> body;
+    if (!job->png.empty()) body.Attach(SHCreateMemStream(job->png.data(), (UINT)job->png.size()));
+    Respond(job->env.Get(), job->args.Get(), body.Get(), L"image/png");
+    if (job->deferral) job->deferral->Complete();
+    delete job;
+}
+
 void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args) {
     ComPtr<ICoreWebView2WebResourceRequest> request;
     LPWSTR uri = nullptr;
     if (!v.env || FAILED(args->get_Request(&request)) || FAILED(request->get_Uri(&uri))) return;
-    std::wstring path = UrlToPath(uri);
+    Target target = ParseUrl(uri);
     CoTaskMemFree(uri);
 
+    if (target.route == L"png") {
+        Conversion* job = new Conversion{target.path, {}, v.env, args, nullptr};
+        HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, ConvertThread, job, 0, nullptr) : nullptr;
+        if (thread)
+            CloseHandle(thread);
+        else
+            FinishConversion(job);   // answers "not found"
+        return;
+    }
     ComPtr<IStream> body;
-    bool ok = !path.empty() &&
-              SUCCEEDED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &body));
-    std::wstring headers = L"Cache-Control: no-store\r\nContent-Type: ";
-    headers += ok ? MimeType(path) : L"text/plain";
-    ComPtr<ICoreWebView2WebResourceResponse> response;
-    if (SUCCEEDED(v.env->CreateWebResourceResponse(body.Get(), ok ? 200 : 404, ok ? L"OK" : L"Not Found",
-                                                   headers.c_str(), &response)))
-        args->put_Response(response.Get());
+    const wchar_t* type = L"application/json";
+    if (target.route == L"info") {
+        std::string json = Utf8(ImageInfo(target.path));
+        if (!json.empty()) body.Attach(SHCreateMemStream((const BYTE*)json.data(), (UINT)json.size()));
+    } else if (!target.path.empty()) {
+        SHCreateStreamOnFileEx(target.path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &body);
+        type = MimeType(target.path);
+    }
+    Respond(v.env.Get(), args, body.Get(), type);
 }
 
 // --- view lifecycle ----------------------------------------------------------
@@ -577,6 +705,9 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETFOCUS:
         if (v && v->ctrl) v->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         return 0;
+    case WM_CONVERTED:
+        FinishConversion((Conversion*)lp);
+        return 0;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -625,6 +756,7 @@ void ReadConfig() {
     c.fontFamily = str(L"FontFamily", c.fontFamily);
     c.fontSize = std::clamp(num(L"FontSize", c.fontSize), 6, 72);
     c.maxBytes = (ULONGLONG)std::max(1, num(L"MaxFileSizeMB", 32)) << 20;
+    c.maxImageBytes = (ULONGLONG)std::max(1, num(L"MaxImageSizeMB", 256)) << 20;
     c.keepWarm = num(L"KeepWarm", 1) != 0;
     c.devTools = num(L"DevTools", 0) != 0;
     c.background = str(L"Background", c.background);
@@ -670,7 +802,7 @@ bool Init() {
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kHostClass;
     if (!RegisterClassExW(&wc)) return false;
-    g.park = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, g_inst, nullptr);
+    g.park = CreateWindowExW(WS_EX_TOOLWINDOW, kHostClass, L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, g_inst, nullptr);
     if (!g.park) return false;
 
     // WebView2 keeps calling into this module asynchronously: never let it be unloaded.
@@ -680,18 +812,46 @@ bool Init() {
     return true;
 }
 
-// Only text of a reasonable size is ours; everything else is left to Total Commander's own viewer.
-bool Acceptable(const wchar_t* path) {
+bool HasExtension(const wchar_t* path, std::initializer_list<const wchar_t*> extensions) {
+    const wchar_t* ext = PathFindExtensionW(path);
+    for (const wchar_t* e : extensions)
+        if (!_wcsicmp(ext, e)) return true;
+    return false;
+}
+
+// Whether the plugin shows this file: images it can decode, and text, of a reasonable size.
+// Everything else is left to Total Commander's own viewer. Also gives the file's size.
+bool Acceptable(const wchar_t* path, ULONGLONG* fileSize) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER size = {};
     BYTE head[8192];
     DWORD n = 0;
-    bool ok = GetFileSizeEx(h, &size) && (ULONGLONG)size.QuadPart <= G().cfg.maxBytes &&
-              ReadFile(h, head, sizeof(head), &n, nullptr);
+    bool ok = GetFileSizeEx(h, &size) && ReadFile(h, head, sizeof(head), &n, nullptr);
     CloseHandle(h);
     if (!ok) return false;
+    *fileSize = (ULONGLONG)size.QuadPart;
+
+    // Images the browser engine decodes itself, and Photoshop files (read by the page): they must
+    // start as their extension promises, or the page could not show them.
+    auto starts = [&](const char* bytes, size_t length, size_t at = 0) { return n >= at + length && !memcmp(head + at, bytes, length); };
+    const struct { std::initializer_list<const wchar_t*> extensions; bool genuine; } kinds[] = {
+        {{L".png", L".apng"}, starts("\x89PNG", 4)},  {{L".jpg", L".jpeg", L".jfif"}, starts("\xFF\xD8", 2)},
+        {{L".gif"}, starts("GIF8", 4)},               {{L".bmp"}, starts("BM", 2)},
+        {{L".ico"}, starts("\0\0\1\0", 4)},           {{L".webp"}, starts("RIFF", 4) && starts("WEBP", 4, 8)},
+        {{L".avif"}, starts("ftyp", 4, 4)},           {{L".psd", L".psb"}, starts("8BPS", 4)},
+    };
+    for (const auto& kind : kinds)
+        if (HasExtension(path, kind.extensions)) return kind.genuine && *fileSize <= G().cfg.maxImageBytes;
+    // Images that need one of Windows' codecs, which may or may not be installed (HEIC).
+    if (HasExtension(path, {L".tif", L".tiff", L".heic", L".heif", L".jxr", L".wdp"})) {
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        return *fileSize <= G().cfg.maxImageBytes && OpenImage(path, wic, frame);
+    }
+
+    if (*fileSize > G().cfg.maxBytes) return false;
     bool utf16 = n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
     bool pdf = n >= 5 && !memcmp(head, "%PDF-", 5);   // may contain no NUL at all, but is not for reading
     return utf16 || (!pdf && !memchr(head, 0, n));
@@ -705,8 +865,9 @@ std::wstring PlainPath(const wchar_t* path) {
     return p;
 }
 
-void ShowFile(View& v, const wchar_t* file, int flags) {
+void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags) {
     v.file = PlainPath(file);
+    v.size = size;
     v.flags = flags;
     v.loadId = ++G().loadSeq;
     v.crashed = false;
@@ -725,7 +886,8 @@ View* FindView(HWND listWin) {
 // --- Total Commander lister plugin interface ---------------------------------
 
 EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
-    if (!Init() || !Acceptable(file)) return nullptr;
+    ULONGLONG size = 0;
+    if (!Init() || !Acceptable(file, &size)) return nullptr;
     RECT rc;
     GetClientRect(parent, &rc);
     HWND hwnd = CreateWindowExW(0, kHostClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, rc.right, rc.bottom,
@@ -738,7 +900,7 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     if (!v) v = std::make_shared<View>();
     G().hosts[hwnd] = v;
     Attach(v, hwnd);
-    ShowFile(*v, file, flags);
+    ShowFile(*v, file, size, flags);
     if (!reused) CreateWebView(v);
     return hwnd;
 }
@@ -749,8 +911,9 @@ EXPORT HWND __stdcall ListLoad(HWND parent, char* file, int flags) {
 
 EXPORT int __stdcall ListLoadNextW(HWND, HWND listWin, WCHAR* file, int flags) {
     View* v = FindView(listWin);
-    if (!v || !Acceptable(file)) return LISTPLUGIN_ERROR;
-    ShowFile(*v, file, flags);
+    ULONGLONG size = 0;
+    if (!v || !Acceptable(file, &size)) return LISTPLUGIN_ERROR;
+    ShowFile(*v, file, size, flags);
     return LISTPLUGIN_OK;
 }
 
@@ -806,7 +969,8 @@ EXPORT int __stdcall ListSendCommand(HWND listWin, int command, int parameter) {
     case lc_newparams:
         v->flags = parameter;
         if (v->ready && ((parameter & lcp_darkmode) != 0) != v->sentDark) SendInit(*v);
-        PostJson(*v, Format(L"{\"type\":\"params\",\"wrap\":%ls}", (parameter & lcp_wraptext) ? L"true" : L"false"));
+        PostJson(*v, Format(L"{\"type\":\"params\",\"wrap\":%ls,\"fit\":%ls}", (parameter & lcp_wraptext) ? L"true" : L"false",
+                            (parameter & lcp_fittowindow) ? L"true" : L"false"));
         break;
     default:
         return LISTPLUGIN_ERROR;

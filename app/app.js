@@ -19,11 +19,14 @@ window.addEventListener('error', e => post(`log:error: ${e.message} (${e.filenam
 window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason && e.reason.stack || e.reason}`));
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
-const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted' };
+const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image' };
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
-    /^(json|jsonc|json5)$/.test(ext) ? 'json' : 'code';
+    /^(json|jsonc|json5)$/.test(ext) ? 'json' :
+    /^(png|apng|jpe?g|jfif|gif|bmp|ico|webp|avif|svg|tiff?|heic|heif|jxr|wdp|psd|psb)$/.test(ext) ? 'image' : 'code';
+// The raw text is on offer for every formatted kind that is text: of the images, only SVG.
+const hasRawView = () => state.kind in FORMATTED && (state.kind !== 'image' || state.ext === 'svg');
 
 // Extensions Ace's own list does not know or gets wrong (.fs is Forth there, .conf
 // Cuttlefish), and fence names used in Markdown.
@@ -45,10 +48,13 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | message
+    pane: '',        // editor | preview | table | image | message
+    image: null,     // the picture in the image pane: { width, height, transparent }
+    zoom: 1, fit: false, checker: true, shownZoom: 1,
     info: '',
 };
 let hostWrap = false;    // word wrap as last set in Total Commander
+let hostFit = false;     // "fit to window" as last set in Total Commander
 let table = null;        // Tabulator instance while the table pane is in use
 let tableHit = -1;       // row of the last search hit in the table
 let lastPercent = -1;
@@ -341,6 +347,154 @@ async function showTable() {
     table.on('scrollVertical', () => reportPercent());
 }
 
+// --- images ------------------------------------------------------------------
+
+// Formats the browser engine cannot decode itself: Windows' codecs turn them into PNG (see
+// /png/ in tcviewer.cpp), and Photoshop files are read by ag-psd (their flattened image).
+const CODEC_IMAGES = /^(tiff?|heic|heif|jxr|wdp)$/;
+const PHOTOSHOP = /^(psd|psb)$/;
+const IMAGE_FORMATS = { webp: 'WebP', jpg: 'JPEG', jpeg: 'JPEG', jfif: 'JPEG', tif: 'TIFF', tiff: 'TIFF', ico: 'Icon', psd: 'Photoshop', psb: 'Photoshop', jxr: 'JPEG XR', wdp: 'JPEG XR' };
+const PHOTOSHOP_MODES = { 0: 'Bitmap', 1: 'Grayscale', 2: 'Indexed', 3: 'RGB', 4: 'CMYK', 7: 'Multichannel', 8: 'Duotone', 9: 'Lab' };
+const ZOOM_STEPS = [0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 32];
+const countLayers = layers => layers.reduce((n, layer) => n + (layer.children ? countLayers(layer.children) : 1), 0);
+// The picture element (#picture) is an <img>, or for a Photoshop file the canvas its reader
+// drew on. A new one replaces the old only when it is ready to be shown.
+function setPicture(element) {
+    element.id = 'picture';
+    element.draggable = false;
+    $('picture').replaceWith(element);
+}
+
+function closeImage() {
+    setPicture(new Image());   // lets go of the picture and stops an animation
+    state.image = null;
+}
+
+// The colour format as Windows describes the decoded pixels, e.g. "32bpp BGRA" -> "RGBA 8-bit".
+function colorFormat(info) {
+    const name = info.pixelFormat || '';
+    const type = /Indexed/i.test(name) ? 'Indexed' : /Gray/i.test(name) ? 'Grayscale' : /CMYK/i.test(name) ? 'CMYK' :
+        /BlackWhite/i.test(name) ? 'Black and white' : info.alpha ? 'RGBA' : 'RGB';
+    // Bits per channel; some formats pad (32 bits for three 8-bit channels).
+    const depth = type === 'Indexed' || !info.channels ? info.bitsPerPixel : [32, 16, 8, 4, 2, 1].find(d => d <= info.bitsPerPixel / info.channels);
+    return depth ? `${type} ${depth}-bit` : type;
+}
+
+// Whether any pixel is not fully opaque (looked for in a reduced copy of the picture).
+function hasTransparency(picture, width, height) {
+    try {
+        const canvas = Object.assign(document.createElement('canvas'), { width: Math.min(width, 256), height: Math.min(height, 256) });
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+        const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+    } catch {}
+    return false;
+}
+
+async function showImage() {
+    const turn = renders;
+    const local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+    let picture, width, height, details = [];
+    if (PHOTOSHOP.test(state.ext)) {
+        await loadScript('vendor/ag-psd/bundle.js');
+        const response = await fetch('/file/' + local, { cache: 'no-store' });
+        if (!response.ok) throw new Error('cannot read the file');
+        const psd = agPsd.readPsd(await response.arrayBuffer(), { skipLayerImageData: true, skipThumbnail: true });
+        if (!psd.canvas) throw new Error('the file contains no flattened image');
+        picture = psd.canvas;
+        [width, height] = [picture.width, picture.height];
+        details = [`${PHOTOSHOP_MODES[psd.colorMode] || 'Mode ' + psd.colorMode} ${psd.bitsPerChannel}-bit`,
+            psd.children ? plural(countLayers(psd.children), 'layer') : ''];
+    } else {
+        picture = new Image();
+        picture.src = (CODEC_IMAGES.test(state.ext) ? '/png/' : '/file/') + local;
+        const [info] = await Promise.all([
+            fetch('/info/' + local).then(response => response.ok ? response.json() : null).catch(() => null),
+            picture.decode(),   // fails for a file that is not what its extension says
+        ]);
+        [width, height] = [picture.naturalWidth, picture.naturalHeight];
+        if (info) details = [colorFormat(info), info.frames > 1 ? plural(info.frames, state.ext === 'ico' ? 'size' : 'frame') : '',
+            info.dpi && info.dpi !== 96 && /^(png|jpe?g|jfif|tiff?|bmp)$/.test(state.ext) ? info.dpi + ' dpi' : ''];   // where the file states one
+        else if (state.ext === 'svg') details = ['vector'];
+    }
+    if (turn !== renders) return;
+    show('image');
+    setPicture(picture);
+    state.image = { width, height, transparent: hasTransparency(picture, width, height) };
+    state.info = [`${width} × ${height} px`, ...details].filter(Boolean).join(', ');
+    state.zoom = 1;
+    state.fit = store.get('image.fit') === '1';
+    state.checker = store.get('image.checker') !== '0';
+    layoutImage();
+    $('image').scrollTo($('image').scrollWidth, 0);   // a picture larger than the view shows its top right corner
+}
+
+// Sizes the picture. 100 % is one image pixel per screen pixel, whatever the display scaling;
+// "fit" shrinks a picture that is larger than the view (and leaves a smaller one alone).
+function layoutImage() {
+    const picture = $('picture'), box = $('image'), dpr = window.devicePixelRatio || 1;
+    if (!state.image) return;
+    const { width, height } = state.image;
+    const zoom = state.fit ? Math.min(1, box.offsetWidth * dpr / width, box.offsetHeight * dpr / height) : state.zoom;
+    state.shownZoom = zoom;
+    picture.style.width = Math.max(1, Math.floor(width * zoom)) / dpr + 'px';
+    picture.style.height = Math.max(1, Math.floor(height * zoom)) / dpr + 'px';
+    picture.style.imageRendering = zoom >= 2 ? 'pixelated' : '';
+    picture.classList.toggle('checker', state.checker && state.image.transparent);
+    box.classList.toggle('pannable', box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight);
+    updateStatus();
+}
+
+// step: +1 / -1 for the next zoom level, 0 for 100 %. The point (x, y) of the picture stays where
+// it is (the mouse pointer when zooming with the wheel, else the middle of the view).
+function zoomImage(step, x, y) {
+    const picture = $('picture'), box = $('image');
+    if (!state.image) return;
+    const current = state.shownZoom || 1;
+    const next = step === 0 ? 1 : step > 0 ? ZOOM_STEPS.find(z => z > current * 1.001) : ZOOM_STEPS.findLast(z => z < current * 0.999);
+    if (!next) return;
+    const view = box.getBoundingClientRect(), before = picture.getBoundingClientRect();
+    if (x == null) [x, y] = [view.left + box.clientWidth / 2, view.top + box.clientHeight / 2];
+    const fx = (x - before.left) / before.width, fy = (y - before.top) / before.height;
+    state.fit = false;
+    state.zoom = next;
+    layoutImage();
+    const after = picture.getBoundingClientRect();
+    box.scrollBy(after.left + fx * after.width - x, after.top + fy * after.height - y);
+}
+
+function setFit(fit) {
+    state.fit = fit;
+    store.set('image.fit', fit ? '1' : '0');
+    if (!fit) state.zoom = 1;
+    layoutImage();
+    if (!fit) $('image').scrollTo($('image').scrollWidth, 0);
+}
+
+function setChecker(checker) {
+    state.checker = checker;
+    store.set('image.checker', checker ? '1' : '0');
+    layoutImage();
+}
+
+// Dragging moves a picture that is larger than the view.
+{
+    const box = $('image');
+    box.addEventListener('pointerdown', e => {
+        const view = box.getBoundingClientRect();
+        if (e.button !== 0 || e.clientX - view.left >= box.clientWidth || e.clientY - view.top >= box.clientHeight) return;   // not on a scrollbar
+        box.setPointerCapture(e.pointerId);
+        box.classList.add('panning');
+    });
+    box.addEventListener('pointermove', e => {
+        if (box.hasPointerCapture(e.pointerId)) box.scrollBy(-e.movementX, -e.movementY);
+    });
+    for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => box.classList.remove('panning'));
+    box.addEventListener('scroll', () => reportPercent());
+    window.addEventListener('resize', () => state.pane === 'image' && layoutImage());
+}
+
 // --- JSON --------------------------------------------------------------------
 
 // Re-indents JSON by moving whitespace only, so numbers, key order, duplicate keys and
@@ -403,11 +557,12 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'message']) $(id).hidden = id !== pane;
     if (pane !== 'table') closeTable();
     if (pane !== 'preview') $('article').innerHTML = '';
+    if (pane !== 'image') closeImage();
     if (pane === 'editor') editor.focus();
-    if (pane === 'preview') $('preview').focus({ preventScroll: true });
+    if (pane === 'preview' || pane === 'image') $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -431,17 +586,43 @@ function decode(buffer) {
     }
 }
 
+// The file's content as text, fetched when a text view first needs it (an image view does not).
+async function loadText() {
+    const id = state.id;
+    if (state.textId === id) return;
+    const response = await fetch(fileUrl(state.path) + '?' + id, { cache: 'no-store' });
+    if (!response.ok) throw new Error('cannot read the file');
+    const buffer = await response.arrayBuffer();
+    if (id !== state.id) return;   // another file was requested meanwhile
+    Object.assign(state, decode(buffer));
+    state.eol = state.text.includes('\r\n') ? 'CRLF' : state.text.includes('\r') ? 'CR' : 'LF';
+    state.textId = id;
+}
+
 async function render() {
     const turn = ++renders;
-    const formatted = state.kind in FORMATTED && !state.raw;
+    const formatted = hasRawView() ? !state.raw : state.kind in FORMATTED;
     const mode = state.kind === 'json' ? `ace/mode/${state.ext === 'json' ? 'json' : 'json5'}` : modeForFile(state.name, state.ext);
-    try {
-        if (formatted && state.kind === 'markdown') await showMarkdown();
-        else if (formatted && state.kind === 'table') await showTable();
-        else await showEditor(formatted ? formatJson(state.text) : state.text, mode);
-    } catch (e) {   // the formatted view failed: the raw text always works
-        post('log:' + state.name + ': ' + (e && e.stack || e));
+    const asText = async () => {
+        await loadText();
         if (turn === renders) await showEditor(state.text, mode);
+    };
+    try {
+        if (formatted && state.kind === 'image') {
+            await showImage();
+        } else {
+            await loadText();
+            if (turn !== renders) return;
+            if (formatted && state.kind === 'markdown') await showMarkdown();
+            else if (formatted && state.kind === 'table') await showTable();
+            else await showEditor(formatted ? formatJson(state.text) : state.text, mode);
+        }
+    } catch (e) {   // the formatted view failed: the raw text always works, where there is text
+        post('log:' + state.name + ': ' + (e && e.stack || e));
+        if (turn !== renders) return;
+        await (state.kind === 'image' && state.ext !== 'svg' ? Promise.reject() : asText()).catch(() => {
+            if (turn === renders) showMessage('Cannot show ' + state.name);
+        });
     }
     if (turn === renders) updateStatus();
 }
@@ -450,28 +631,16 @@ async function load(msg) {
     const id = state.id = msg.id;
     renders++;
     const t0 = performance.now();
-    let buffer;
-    try {
-        const response = await fetch(fileUrl(msg.path) + '?' + id, { cache: 'no-store' });
-        if (!response.ok) throw new Error(response.status);
-        buffer = await response.arrayBuffer();
-    } catch (e) {
-        if (id === state.id) {
-            showMessage('Cannot read ' + msg.path.split('\\').pop());
-            updateStatus();
-        }
-        return;
-    }
-    if (id !== state.id) return;   // another file was requested meanwhile
     state.path = msg.path;
     state.name = msg.path.split('\\').pop();
     state.ext = (/\.([^.]+)$/.exec(state.name) || ['', ''])[1].toLowerCase();
     state.kind = kindOf(state.ext);
-    state.size = buffer.byteLength;
-    Object.assign(state, decode(buffer));
-    state.eol = state.text.includes('\r\n') ? 'CRLF' : state.text.includes('\r') ? 'CR' : 'LF';
-    state.raw = store.get('raw.' + state.kind) === '1';
+    state.size = msg.size;
+    state.text = state.encoding = state.eol = '';
+    state.textId = 0;
+    state.raw = hasRawView() && store.get('raw.' + state.kind) === '1';
     hostWrap = msg.wrap;
+    hostFit = msg.fit;
     state.wrap = (store.get('wrap') ?? (msg.wrap ? '1' : '0')) === '1';
     await render();
     if (id !== state.id) return;
@@ -498,18 +667,24 @@ const formatSize = n => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).to
 
 function updateStatus() {
     const file = state.id && state.pane !== 'message';
-    const hasFormatted = file && state.kind in FORMATTED;
+    const image = file && state.pane === 'image' && state.image;
     $('st-info').textContent = file ? [state.info, formatSize(state.size)].filter(Boolean).join(', ') : '';
-    $('st-view').hidden = !hasFormatted;
+    $('st-view').hidden = !(file && hasRawView());
     $('st-formatted').textContent = FORMATTED[state.kind] || '';
     $('st-formatted').classList.toggle('on', !state.raw);
     $('st-raw').classList.toggle('on', state.raw);
     $('st-wrap').hidden = state.pane !== 'editor';
     $('st-wrap').classList.toggle('on', state.wrap);
+    $('st-checker').hidden = !(image && state.image.transparent);
+    $('st-checker').classList.toggle('on', state.checker);
+    $('st-fit').hidden = $('st-zoom').hidden = !image;
+    $('st-fit').classList.toggle('on', state.fit);
+    $('st-zoom').textContent = Math.round(state.shownZoom * 100) + '%';
     $('st-enc').textContent = file ? state.encoding : '';
     $('st-eol').textContent = file ? state.eol : '';
     const mode = state.kind === 'json' ? modelist.modesByName.json : modelist.modesByName[MODE_BY_EXT[state.ext]] || modelist.getModeForPath(state.name);
-    $('st-lang').textContent = !file ? '' : state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
+    $('st-lang').textContent = !file ? '' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
+        state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
 let flashTimer = 0;
@@ -520,7 +695,7 @@ function flash(text) {
 }
 
 function setRaw(raw) {
-    if (!(state.kind in FORMATTED) || raw === state.raw || !state.loadedId) return;
+    if (!hasRawView() || raw === state.raw || !state.loadedId) return;
     state.raw = raw;
     store.set('raw.' + state.kind, raw ? '1' : '0');
     render();
@@ -536,11 +711,14 @@ function setWrap(wrap) {
 $('st-formatted').addEventListener('click', () => setRaw(false));
 $('st-raw').addEventListener('click', () => setRaw(true));
 $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
+$('st-checker').addEventListener('click', () => setChecker(!state.checker));
+$('st-fit').addEventListener('click', () => setFit(!state.fit));
+$('st-zoom').addEventListener('click', () => zoomImage(0));
 
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => state.pane === 'preview' ? $('preview') : state.pane === 'table' ? $('table').querySelector('.tabulator-tableholder') : null;
+const scroller = () => state.pane === 'preview' || state.pane === 'image' ? $(state.pane) : state.pane === 'table' ? $('table').querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
     let percent = 100;
@@ -619,9 +797,10 @@ window.addEventListener('keydown', e => {
     if (e.target instanceof HTMLInputElement) return;   // typing in the editor's search box
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
-    if (e.ctrlKey && (key === '=' || key === '+')) return zoom(1), done();
-    if (e.ctrlKey && key === '-') return zoom(-1), done();
-    if (e.ctrlKey && key === '0') return zoom(0), done();
+    const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
+    if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
+    if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();
+    if (e.ctrlKey && key === '0') return (image ? zoomImage(0) : zoom(0)), done();
     if (e.ctrlKey && key === 'r') return setRaw(!state.raw), done();
     if (e.ctrlKey ? OWN_CTRL_KEYS.has(key) : OWN_KEYS.has(e.key)) return;
     post('key:' + e.keyCode);
@@ -631,7 +810,8 @@ window.addEventListener('keydown', e => {
 window.addEventListener('wheel', e => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    zoom(e.deltaY < 0 ? 1 : -1);
+    if (state.pane === 'image') zoomImage(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
+    else zoom(e.deltaY < 0 ? 1 : -1);
 }, { capture: true, passive: false });
 
 // --- messages from the plugin ------------------------------------------------
@@ -647,8 +827,9 @@ const handlers = {
     load,
     clear,
     error(msg) { state.id = state.loadedId = 0; renders++; showMessage(msg.text); updateStatus(); },
-    params(msg) {   // Lister options changed (e.g. W toggles word wrap)
+    params(msg) {   // Lister options changed (W toggles word wrap, F fit to window)
         if (msg.wrap !== hostWrap) setWrap(hostWrap = msg.wrap);
+        if (msg.fit !== hostFit && (hostFit = msg.fit, state.pane === 'image')) setFit(msg.fit);
     },
     search,
     copy() { const text = selectedText(); if (text) post('copy:' + text); },

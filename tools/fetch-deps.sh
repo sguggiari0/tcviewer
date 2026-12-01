@@ -15,6 +15,7 @@ DOMPURIFY_VER=3.5.0
 PAPAPARSE_VER=5.7.1
 TABULATOR_VER=6.7.1
 GHMD_VER=5.9.0
+AGPSD_VER=34.2.3
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DL="$ROOT/.deps"
@@ -90,6 +91,10 @@ mkdir -p "$VENDOR/github-markdown-css"
 G="$DL/github-markdown-css/x/package"
 cp "$G/github-markdown-dark.css" "$G/github-markdown-light.css" "$G/license" "$VENDOR/github-markdown-css/"
 
+npm ag-psd "$AGPSD_VER"
+mkdir -p "$VENDOR/ag-psd"
+cp "$DL/ag-psd/x/package/dist/bundle.js" "$DL/ag-psd/x/package/LICENSE" "$VENDOR/ag-psd/"
+
 cat > "$VENDOR/VERSIONS.txt" <<EOF
 ace-builds $ACE_VER (BSD-3-Clause)
 marked $MARKED_VER (MIT)
@@ -97,5 +102,6 @@ dompurify $DOMPURIFY_VER (MPL-2.0 OR Apache-2.0)
 papaparse $PAPAPARSE_VER (MIT)
 tabulator-tables $TABULATOR_VER (MIT)
 github-markdown-css $GHMD_VER (MIT)
+ag-psd $AGPSD_VER (MIT)
 EOF
 echo "vendor: $(du -sh "$VENDOR" | cut -f1) in $(find "$VENDOR" -type f | wc -l) files"

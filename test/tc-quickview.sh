@@ -15,7 +15,7 @@ set -u
 cd "$(dirname "$0")/.."
 . test/tc-config.sh
 mkdir -p build/tc/files
-cp ${TCV_FILES:-test/preview_samples/text/* test/preview_samples/code/*} build/tc/files/
+cp ${TCV_FILES:-test/preview_samples/text/* test/preview_samples/code/* test/preview_samples/images/*} build/tc/files/
 
 args=()
 for a in "$@"; do args+=("${a//@B/$R\\build}"); done
@@ -23,7 +23,8 @@ for a in "$@"; do args+=("${a//@B/$R\\build}"); done
 if [ "${1:-}" = walk ]; then
     # Move the cursor over every file, as when browsing with Quick View open (2055 = cm_GoToNext).
     args=("wait:2500")
-    for _ in build/tc/files/*; do args+=("cmd:2055" "wait:400"); done
+    # 800 ms each: the first Photoshop file needs most of that, to load its reader library.
+    for _ in build/tc/files/*; do args+=("cmd:2055" "wait:800"); done
 fi
 
 # 2050 = cm_GoToFirstFile, 304 = cm_SrcQuickView

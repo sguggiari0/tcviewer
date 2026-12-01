@@ -1,7 +1,7 @@
 # TCViewer
 
 A lister plugin (WLX, 64-bit) for [Total Commander](https://www.ghisler.com/) that shows text
-files the way Sublime Text does, in Lister (F3) and in the Quick View panel (Ctrl+Q):
+files the way Sublime Text does, and images, in Lister (F3) and in the Quick View panel (Ctrl+Q):
 
 | Files | View |
 |---|---|
@@ -10,9 +10,20 @@ files the way Sublime Text does, in Lister (F3) and in the Quick View panel (Ctr
 | Markdown (`md`) | Rendered **preview**, or raw |
 | CSV / TSV | Sortable **table**, or raw |
 | JSON | Re-indented and foldable, or raw |
+| Images (`png`, `jpg`, `gif`, `bmp`, `ico`, `webp`, `avif`, `svg`, `tiff`, `heic`, `psd`) | The picture at 100 %, zoomable; `svg` also as source |
 
 The status bar switches between the formatted and the raw view (remembered per kind of file)
 and shows size, encoding, line endings and language.
+
+Images are shown in the top right corner at 100 %: one image pixel per screen pixel, whatever
+the display scaling. A picture larger than the view opens on its top right corner and can be
+dragged or scrolled; **Fit** shrinks it to the view (Lister's own "fit to window" option
+switches it too). Transparent areas get a checkerboard, which
+**Checker** switches off (then the view's background shows through). Animated GIFs play. The
+status bar gives the size in pixels, the colour format, frames / icon sizes / layers, the
+resolution if the file states one, the file size and the zoom. TIFF, HEIC and JPEG XR are
+decoded by the codecs installed in Windows (a file Windows cannot decode is left to Total
+Commander); of a Photoshop file the flattened image stored in it is shown.
 
 ## Install
 
@@ -22,12 +33,13 @@ and shows size, encoding, line endings and language.
    above it that also claims `txt`, `md`, `py`, … would win.
 
 Total Commander only sends the plugin the extensions in its *detect string*, shown in that same
-dialog: about 125 by default (the common languages and text formats, see `kExtensions` in
-`src/tcviewer.cpp`). Edit it there to add or remove file types; an extension without a grammar
-is shown as plain text. Keep the `MULTIMEDIA` at its start: without it Total Commander hands
-`.ts` and `.mts` files to its media player without asking the plugin. Files that are binary or
-larger than `MaxFileSizeMB` are left to Total Commander's built-in viewer. Requires the
-WebView2 runtime (part of Windows 11).
+dialog: about 145 by default (the common languages, text formats and image formats, see
+`kExtensions` in `src/tcviewer.cpp`). Edit it there to add or remove file types; an extension
+without a grammar is shown as plain text. Keep the `MULTIMEDIA` at its start: without it Total
+Commander shows images and `.ts` / `.mts` files itself without asking the plugin. Files the
+plugin cannot show are left to Total Commander's built-in viewer: other binary files, text
+larger than `MaxFileSizeMB`, images larger than `MaxImageSizeMB` or whose content is not what
+the extension says. Requires the WebView2 runtime (part of Windows 11).
 
 To update an installed copy: restart Total Commander first (it cannot replace the plugin once
 it has been used in that session), then open the new zip. Total Commander keeps the detect
@@ -45,7 +57,8 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 |---|---|
 | Ctrl+R | Formatted / raw |
 | Ctrl+F | Find (F7 / F3 use Total Commander's own search dialog) |
-| Ctrl+wheel, Ctrl+Plus / Minus / 0 | Font size (remembered) |
+| Ctrl+wheel, Ctrl+Plus / Minus / 0 | Font size (remembered); for an image: zoom, Ctrl+0 = 100 % |
+| Plus / Minus (image) | Zoom in / out |
 | Arrows, PgUp / PgDn, Home / End | Scroll |
 | Ctrl+A, Ctrl+C | Select all, copy |
 | Everything else (N, P, W, 1–8, Esc, Tab, …) | Passed on to Total Commander |
@@ -53,7 +66,7 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 ## Settings
 
 `tcviewer.ini` next to the plugin: colour scheme (any [Ace theme](https://ace.c9.io/build/kitchen-sink.html)),
-background, font, size limit, and whether one WebView2 is kept alive between files (instant
+background, font, size limits, and whether one WebView2 is kept alive between files (instant
 previews, at the cost of an idle browser process staying in memory).
 
 ## Fitting into Total Commander
@@ -62,9 +75,11 @@ previews, at the cost of an idle browser process staying in memory).
   Commander's file panels (`BackColor` in `[Colors]` / `[ColorsDark]` of wincmd.ini), as long
   as it suits the theme: a dark colour for a dark theme. Otherwise, or if no colour is
   configured there, the theme's own background is used.
-- **Status bar.** It is drawn like the footer of the file panels (colours for Total
-  Commander's dark and light mode, Segoe UI 9 pt, the same height and separator line), so that
-  in Quick View the two footers line up.
+- **Status bar.** It is drawn like the footer of the file panels: Segoe UI 9 pt, the same
+  height and separator line, and Total Commander's colours. In dark mode those are its "dark
+  background / foreground" (`DarkBackground`, `DarkForeground` in `[ColorsDark]` of wincmd.ini,
+  or its defaults), with the separator a grey halfway between them, as Total Commander draws
+  it. In Quick View the two footers line up.
 - **"- tcviewer" in the Quick View header.** That is Total Commander's doing: it shows
   `<file name> - <plugin file name>` for every lister plugin and has no setting to turn it off
   (an empty plugin name gives `name - `). Only the label can be changed, by renaming
@@ -81,6 +96,9 @@ rest with existing libraries:
 | [Ace](https://ace.c9.io/) | Editor, syntax highlighting, themes, find |
 | [marked](https://marked.js.org/) + [DOMPurify](https://github.com/cure53/DOMPurify) + [github-markdown-css](https://github.com/sindresorhus/github-markdown-css) | Markdown preview |
 | [PapaParse](https://www.papaparse.com/) + [Tabulator](https://tabulator.info/) | CSV table |
+| The browser engine itself | PNG, JPEG, GIF, BMP, ICO, WebP, AVIF, SVG |
+| Windows Imaging Component (the codecs installed in Windows), from the plugin | TIFF, HEIC, JPEG XR (converted to PNG on a thread of their own), and the details of every image |
+| [ag-psd](https://github.com/Agamnentzar/ag-psd) | Photoshop files |
 
 Own code on the web side: `app/app.js` (glue), `app/app.css`, and `app/mode-luau.js`, a
 Lua/Luau grammar for Ace (Ace's own knows little more than keywords).
@@ -106,21 +124,25 @@ actions given on the command line (load, next, close, script in the page, screen
     test/run.sh "load:@S\guide.md" "until:tcv.state.loadedId==1" "shot:@B\guide.png" close
 
 `test/corpus.sh` runs every file in `test/samples` and `test/preview_samples` through the
-harness: text and code must be shown, everything else (images, audio, video, archives, Office
-files, PDF) must be declined so that Total Commander shows it itself.
+harness: text, code and images must be shown, everything else (audio, video, archives, Office
+files, PDF, and files that are not what their extension says) must be declined so that Total
+Commander shows it itself.
 
-Two tests use the real Total Commander, each in an instance of its own with a throwaway
-configuration (your own is not touched) that is closed again at the end:
+Two tests use the real Total Commander, each in an instance of its own that is closed again
+at the end. Your own configuration is only read:
 
-- `test/tc-smoke.sh` opens a sample in the standalone Lister and passes if the file is shown
-  and a forwarded Esc closes it.
-- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over the text and
-  code files of `test/preview_samples` and checks that the plugin showed exactly those in its
-  detect string. Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
+- `test/tc-smoke.sh` opens a sample in the standalone Lister (with a minimal throwaway
+  configuration) and passes if the file is shown and a forwarded Esc closes it.
+- `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over the text, code
+  and image files of `test/preview_samples` and checks that the plugin showed exactly those in
+  its detect string. Without `walk` it takes a screenshot (`test/tcdrive.cpp` has more actions:
   crops, pixel colours, the window tree), which is how the colours and the footer were matched.
+  This instance runs on a copy of your configuration (`test/tc-config.sh`), so that it looks
+  like your Total Commander; in the copy every reference to the real configuration folder is
+  rewritten to the copy, and the script refuses to start if one is left.
 
 ## Roadmap
 
 Next file types, to be added as further views in `app/` (the host already serves any local
-file to the page): documents (pdf, html), images (png, jpg, psd, svg, webp), video (mp4, webm),
-audio (wav, mp3), fonts (ttf), 3D models (obj, fbx, blend).
+file to the page): documents (pdf, html), video (mp4, webm), audio (wav, mp3), fonts (ttf),
+3D models (obj, fbx, blend).

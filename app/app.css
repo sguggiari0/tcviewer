@@ -90,3 +90,10 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 .ace_searchbtn:hover, .ace_button:hover { background: var(--hover); }
 .ace_button.checked { border-color: var(--accent); }
 .ace_search_counter { color: var(--dim); }
+
+/* --- image view: the picture sits in the top right corner; scrollable when larger ---- */
+#image { display: flex; align-items: flex-start; overflow: auto; outline: none; }
+#image.pannable { cursor: grab; }
+#image.panning { cursor: grabbing; }
+#picture { flex: none; margin-left: auto; user-select: none; -webkit-user-drag: none; }
+#picture.checker { background: repeating-conic-gradient(#fff 0 25%, #ccc 0 50%) 0 0 / 16px 16px; }
