@@ -1,5 +1,0 @@
-2026-12-01 13:02:11.482 INFO  [main] Starting build #4821
-2026-12-01 13:02:11.490 DEBUG [main] cwd=C:\dev\project
-2026-12-01 13:02:14.007 WARN  [compiler] src/render.cpp(214): unused variable 'tmp'
-2026-12-01 13:02:19.733 ERROR [linker] undefined reference to `Frobnicate(int)'
-2026-12-01 13:02:19.740 INFO  [main] Build failed in 8.26s

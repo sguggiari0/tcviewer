@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs everything in test/samples and test/preview_samples through the plugin (in the test
+# Runs everything in test/samples through the plugin (in the test
 # harness, build first: ./build.sh test) and checks what it does with each item:
 #
 #   folders                                                 -> must be shown in the folder view
@@ -34,7 +34,7 @@ printf 'G@\0\020\0\0\0\0 binary, like an MPEG transport stream' > build/corpus/v
 . test/expect.sh
 make_extras build/extras
 
-mapfile -t items < <({ find test/samples test/preview_samples build/corpus build/extras -type f; find test/preview_samples -type d; } | sort)
+mapfile -t items < <({ find test/samples build/corpus build/extras -type f; find test/samples -type d; } | sort)
 actions=()
 for f in "${items[@]}"; do
     path="$R\\${f//\//\\}"

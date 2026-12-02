@@ -19,15 +19,15 @@ mkdir -p build/tc/files
 if [ -n "${TCV_FILES:-}" ]; then
     cp $TCV_FILES build/tc/files/
 else   # every sample, and a program and archives of other kinds (see expect.sh)
-    cp test/preview_samples/*/* build/tc/files/ 2>/dev/null   # files only: the folders inside are left out
+    cp test/samples/*/* test/samples/models/blocks/* build/tc/files/ 2>/dev/null   # files only: the folders inside are left out
     make_extras build/tc/files
     rm -f build/tc/files/scene.step   # takes two seconds to read, longer than the walk waits; test/corpus.sh covers it
 fi
 # The plugin's player never starts by itself (and the AVI is shown as a still), so all stays silent.
 # Folders to look at: one with content, and two whose names look like they had an extension.
 mkdir -p build/tc/files/folder/nested build/tc/files/folder.v2 build/tc/files/.dotfolder
-cp test/samples/*.md test/samples/*.py build/tc/files/folder/
-cp test/samples/*.txt build/tc/files/folder/nested/
+cp test/samples/text/*.md test/samples/code/*.py build/tc/files/folder/
+cp test/samples/text/*.txt build/tc/files/folder/nested/
 
 args=()
 for a in "$@"; do args+=("${a//@B/$R\\build}"); done

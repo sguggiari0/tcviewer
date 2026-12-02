@@ -49,6 +49,7 @@ versions gave it.
 | Spreadsheets (`xlsx`, `ods`) | Sortable table per sheet |
 | Fonts (`ttf`, `otf`, `woff`, `woff2`) | Specimen set in the font, with its names and every character |
 | 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`, `usd*`, `x3d`, `x`, `wrl`, `step`) | The model, to turn, move and zoom; wireframe, plain, textured or lit; skeleton and animation |
+| Block assets and maps (`.blocks.csv`, `.map.csv`) | The models and maps as 3D scenes; or raw |
 | Material libraries (`mtl`) | Each material as a sphere, with its colours and textures; or raw |
 | Programs (`exe`, `dll`, `sys`, Total Commander plugins, …) | Icon, description, version, company, and what the file is |
 | Archives (`zip`, `7z`, `rar`, `tar`, `gz`, `cab`, `iso`, …) | What is in them: totals, and the list of entries |
@@ -139,6 +140,10 @@ and textures are those the file names (taken from next to it). Drag turns the mo
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
 view. A view chosen by hand stays for the models looked at next, until Home is pressed.
 
+**Fly** in the status bar (remembered) swaps turning the model for flying through it, which
+suits large scenes: W A S D or the arrow keys move, Q / E go down / up, dragging looks around,
+the wheel sets the speed and Shift goes four times as fast.
+
 The status bar switches how the model is drawn (remembered): **Wire** (black wireframe),
 **Solid** (plain grey, lit from beside the camera), **Textured** (its materials and textures,
 lit the same way and softly from all around) and **Lit** (its materials under the lights the
@@ -161,6 +166,17 @@ reader for them runs in a browser. Export them to one of the formats above.
 
 A material library (the `.mtl` file next to an `.obj`) is shown material by material: a sphere
 made of it, and what the file says about it (colours, shininess, opacity, textures).
+
+**Block assets and maps.** Two plain-text formats of our own are shown as 3D scenes too:
+`.blocks.csv` (models built from boxes, cylinders, spheres and wedges) and `.map.csv` (maps
+that place such models and external model files). An asset file shows all its models side by
+side; a button in the status bar steps through them one at a time, and through the maps of a
+map file. A map takes the models it places from the `.blocks.csv` files in its own folder,
+and its prefabs from the model files it names. What a file gets wrong (an unknown colour, a
+line with the wrong number of fields, a prefab that cannot be found) is listed over the corner
+of the view, with line numbers, and the rest is shown all the same. The format is read in one
+file, `app/blocks-format.js`, which follows its specification section by section: the lines,
+the two file types, and the solids are each in one place.
 
 **Thumbnails.** In Total Commander's thumbnail view, 3D models (and Photoshop files) get a
 picture of their own: the model on a clear ground, from the direction of the first view, with
@@ -213,6 +229,7 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 | Arrows, PgUp / PgDn, Home / End | Scroll |
 | Space, Left / Right, Up / Down, M (audio, video) | Play / pause, seek 5 s, volume, mute |
 | Drag, right drag, wheel, Home, Space (3D model) | Turn, move, zoom, back to the first view, play / pause an animation |
+| W A S D / arrows, Q / E, drag, wheel, Shift (3D model, with Fly) | Move, down / up, look around, speed, faster |
 | Ctrl+A, Ctrl+C | Select all, copy |
 | Everything else (N, P, W, 1–8, Esc, Tab, …) | Passed on to Total Commander |
 
@@ -261,7 +278,8 @@ rest, mostly with existing libraries:
 
 Own code on the web side: `app/app.js` (the views and their glue), `app/app.css`,
 `app/office.js` (readers for OpenDocument Text, PowerPoint and RTF), `app/model-formats.js`
-(readers for X3D and DirectX models), `app/step-worker.js`, and `app/mode-luau.js`, a Lua/Luau
+(readers for X3D and DirectX models), `app/blocks-format.js` (the block asset and map formats),
+`app/step-worker.js`, and `app/mode-luau.js`, a Lua/Luau
 grammar for Ace. The licences of the libraries are next to them in `app/vendor/`.
 
 Viewed files are treated as untrusted: Markdown is sanitized, a content security policy only
@@ -294,7 +312,7 @@ actions given on the command line (load, next, close, script in the page, screen
 
     test/run.sh "load:@S\guide.md" "until:tcv.state.loadedId==1" "shot:@B\guide.png" close
 
-`test/corpus.sh` runs every file in `test/samples` and `test/preview_samples` through the
+`test/corpus.sh` runs every file and folder in `test/samples` through the
 harness and checks that each is shown in the view meant for its kind (`test/expect.sh`), that
 files which are not what their extension says are declined, and that the page reported no
 script errors.
@@ -305,7 +323,7 @@ at the end. Your own configuration is only read:
 - `test/tc-smoke.sh` opens a sample in the standalone Lister (with a minimal throwaway
   configuration) and passes if the file is shown and a forwarded Esc closes it.
 - `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over folders and the
-  files of `test/preview_samples` and checks that the plugin showed exactly those it has a
+  files of `test/samples` and checks that the plugin showed exactly those it has a
   view for. Without `walk` it runs the actions given and takes screenshots (`test/tcdrive.cpp`:
   crops, pixel colours, the window tree, and `settle` / `lister`, which time how long a file
   takes to appear in Quick View or in a Lister window). This instance runs on a copy of your

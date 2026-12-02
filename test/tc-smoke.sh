@@ -51,7 +51,7 @@ view() {   # view <windows path>
     fi
 }
 
-view "$R\\test\\samples\\inventory.py"
+view "$R\test\samples\code\inventory.py"
 
 detect=$(grep '^0_detect=' build/tc/wincmd.ini)
 echo "detect string cached by TC: ${detect#0_detect=}"

@@ -282,3 +282,9 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #material .mt-facts dt { color: var(--dim); }
 #material .mt-facts dd { margin: 0; overflow-wrap: anywhere; }
 #material .mt-swatch { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 1px solid var(--border); vertical-align: -1px; }
+
+/* --- 3D view: flying, and what a block file could not say -------------------------------- */
+#model.flying { cursor: crosshair; }
+#model .md-problems { position: absolute; left: 10px; top: 8px; max-width: 70%; padding: 6px 10px; border-radius: 4px; background: rgba(40, 20, 20, .82); color: #ffb4a8;
+  font: 9pt "Segoe UI", system-ui, sans-serif; white-space: pre-wrap; user-select: text; pointer-events: none; }
+#status #st-item { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }

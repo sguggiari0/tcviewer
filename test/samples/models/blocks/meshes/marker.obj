@@ -1,0 +1,11 @@
+# A small pyramid: an external mesh for the map sample (meters, +Y up).
+v -0.4 0 -0.4
+v 0.4 0 -0.4
+v 0.4 0 0.4
+v -0.4 0 0.4
+v 0 1.2 0
+f 1 2 3 4
+f 1 5 2
+f 2 5 3
+f 3 5 4
+f 4 5 1

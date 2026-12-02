@@ -20,6 +20,9 @@ window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason &
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
 const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview', model: 'Model', material: 'Materials' };
+// The extension of a file name, in lower case. Two kinds of file have a double one: block
+// assets (.blocks.csv) and block maps (.map.csv), which are 3D models and not tables.
+const extensionOf = name => (/\.((?:blocks|map)\.csv)$/i.exec(name) || /\.([^.\\\/]+)$/.exec(name) || ['', ''])[1].toLowerCase();
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
@@ -32,7 +35,7 @@ const kindOf = ext =>
     /^(ttf|otf|woff2?)$/.test(ext) ? 'font' :
     /^(avi|wmv|mpe?g)$/.test(ext) ? 'still' :
     ext === 'mtl' ? 'material' :
-    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd[acz]?|x3d|x|wrl|step|stp)$/.test(ext) ? 'model' :
+    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd[acz]?|x3d|x|wrl|step|stp|blocks\.csv|map\.csv)$/.test(ext) ? 'model' :
     /^(exe|dll|sys|ocx|cpl|scr|drv|efi|mui|ax|pyd|node|com|w[lcfd]x(64)?)$/.test(ext) ? 'program' :
     /^(zip|cbz|jar|apk|epub|whl|nupkg|vsix|xpi|war|aar|kmz|ipa|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|zst|cab|iso|cbr|cb7|cpio|lzh)$/.test(ext) ? 'archive' :
     /^(mp3|wav|flac|ogg|oga|opus|m4a|aac|weba)$/.test(ext) ? 'audio' :
@@ -913,25 +916,29 @@ function showDocument() {
 
 // --- 3D models ------------------------------------------------------------------
 
-const MODEL_FORMATS = { obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio',
+const MODEL_FORMATS = { 'blocks.csv': 'Block assets', 'map.csv': 'Block map', obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio',
     usd: 'USD', usda: 'USD', usdc: 'USD', usdz: 'USD', x3d: 'X3D', x: 'DirectX', wrl: 'VRML', step: 'STEP', stp: 'STEP' };
 // The module of three.js that loads a format, and the name of the loader in it.
 const MODEL_LOADERS = { obj: ['OBJLoader'], stl: ['STLLoader'], ply: ['PLYLoader'], gltf: ['GLTFLoader'], glb: ['GLTFLoader'], fbx: ['FBXLoader'], dae: ['ColladaLoader'],
     '3mf': ['3MFLoader', 'ThreeMFLoader'], '3ds': ['TDSLoader'], usd: ['USDLoader'], usda: ['USDLoader'], usdc: ['USDLoader'], usdz: ['USDLoader'], wrl: ['VRMLLoader'] };
-const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp)$/;   // formats that can also be read as text
+const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp|blocks\.csv|map\.csv)$/;   // formats that can also be read as text
 // The ways to look at a model, in the order of the status bar. Which are on offer depends on
 // what the file holds: "textured" needs materials, "lit" lights of the file's own.
 const MODEL_MODES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
 // What a format lays down about its coordinates, where it does: which axis points up, whether
 // the axes are right- or left-handed, and the unit of length. (Formats that leave it to the
 // file, or say nothing, are dealt with in modelConvention.)
-const MODEL_CONVENTIONS = { gltf: ['Y', 'right', 'm'], glb: ['Y', 'right', 'm'], x3d: ['Y', 'right', 'm'], wrl: ['Y', 'right', 'm'], x: ['Y', 'left', ''],
+const MODEL_CONVENTIONS = { 'blocks.csv': ['Y', 'right', 'm'], 'map.csv': ['Y', 'right', 'm'], gltf: ['Y', 'right', 'm'], glb: ['Y', 'right', 'm'], x3d: ['Y', 'right', 'm'], wrl: ['Y', 'right', 'm'], x: ['Y', 'left', ''],
     '3mf': ['Z', 'right', 'mm'], step: ['Z', 'right', 'mm'], stp: ['Z', 'right', 'mm'] };
 const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.3048, 'ft'], [1000, 'km']];
 const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
 let modelView = null;    // the view chosen by hand on the last model, for the next: { position, target, radius }
+// Which of the models of a block asset file, or of the maps of a map file, is shown: { path, index }
+// (index -1: all the models of an asset file, side by side).
+let blockPick = { path: '', index: 0 };
+const UNIT_METERS = { m: 1, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048, km: 1000 };
 
 function closeModel() {
     if (stepWorker) stepWorker.terminate();
@@ -1068,7 +1075,7 @@ async function loadModel(path, ext, stamp, current = () => true) {
         const map = new THREE.TextureLoader(manager).load(folder + name.split(/[\\/]/).map(encodeURIComponent).join('/'));
         return Object.assign(map, { colorSpace: THREE.SRGBColorSpace, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
     };
-    let object, hasMaterials = true, clips = [], bytes = null, text = '';
+    let object, hasMaterials = true, clips = [], bytes = null, text = '', blocks = null;
     // The text of a model in a text format: it also says how the coordinates are meant.
     if (MODEL_TEXT.test(ext) && ext !== 'step' && ext !== 'stp') text = decode(await bytesOf()).text;
     wanted();
@@ -1086,6 +1093,31 @@ async function loadModel(path, ext, stamp, current = () => true) {
         if (hasMaterials) Object.assign(material, { vertexColors: true, color: new THREE.Color(0xffffff) });
         object = geometry.index || ext === 'stl' ? new THREE.Mesh(geometry, material) :
             new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: hasMaterials, color: 0xb4b8c0 }));
+    } else if (ext === 'blocks.csv' || ext === 'map.csv') {
+        await loadScript('blocks-format.js');
+        const kind = ext === 'map.csv' ? 'map' : 'assets', directory = path.slice(0, path.lastIndexOf('\\') + 1);
+        if (blockPick.path !== path) blockPick = { path, index: kind === 'map' ? 0 : -1 };
+        // A map takes the models it places from the asset files in its own folder, and its
+        // prefabs from model files named relative to that folder.
+        const readAssets = async () => {
+            const listing = await fetch('/list/' + fileUrl(directory).slice('/file/'.length) + '?' + stamp).then(response => response.ok ? response.json() : { entries: [] }).catch(() => ({ entries: [] }));
+            const names = listing.entries.map(entry => entry.name).filter(name => /\.blocks\.csv$/i.test(name)).sort();
+            return Promise.all(names.map(async name => ({ name, text: decode(await (await fetch(fileUrl(directory + name) + '?' + stamp, { cache: 'no-store' })).arrayBuffer()).text })));
+        };
+        const loadPrefab = async relative => {
+            const parts = [];
+            for (const part of (directory + relative.replace(/\//g, '\\')).split('\\')) part === '..' ? parts.pop() : part !== '.' && parts.push(part);
+            const file = parts.join('\\'), kindOfFile = extensionOf(file);
+            if (!MODEL_LOADERS[kindOfFile] && !/^(x3d|x|step|stp)$/.test(kindOfFile)) throw new Error('not a model format that can be read');
+            const loaded = await loadModel(file, kindOfFile, stamp, current);
+            // The format is in meters: a model that states another unit is brought to it.
+            const meters = loaded.convention.stated && UNIT_METERS[loaded.convention.unit];
+            if (meters && meters !== 1) { const scaled = new THREE.Group(); scaled.add(loaded.object); scaled.scale.setScalar(meters); return scaled; }
+            return loaded.object;
+        };
+        blocks = await tcvBlocks.build(THREE, { kind, text, pick: blockPick.index, readAssets, loadPrefab });
+        wanted();
+        object = blocks.object;
     } else if (ext === 'x3d' || ext === 'x') {
         await loadScript('model-formats.js');
         object = ext === 'x3d' ? tcvModelFormats.parseX3D(text, THREE, texture) : tcvModelFormats.parseX(text, THREE, texture);
@@ -1119,7 +1151,7 @@ async function loadModel(path, ext, stamp, current = () => true) {
         counts.vertices += node.geometry.attributes.position.count;
         if (!node.isMesh) return;
         counts.surfaces++;
-        counts.triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
+        counts.triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3 * (node.isInstancedMesh ? node.count : 1);
         if (!node.material) node.material = plain();
         // What is see-through must not hide what lies behind it: it is drawn after the rest, from
         // the back to the front, and leaves no trace in the depth buffer.
@@ -1129,7 +1161,7 @@ async function loadModel(path, ext, stamp, current = () => true) {
         node.userData.material = node.material;   // its own, for the modes that show it
     });
     if (!counts.meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
-    return { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, settled: () => pending <= 0 };
+    return { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks, settled: () => pending <= 0 };
 }
 
 // Where the camera stands for the first view: to the front right, a little above, as far away
@@ -1193,7 +1225,7 @@ async function modelThumbnail(path, ext, width, height) {
 // models looked at next.
 async function showModel() {
     const turn = renders, ext = state.ext;
-    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box } = await loadModel(state.path, ext, state.id, () => turn === renders);
+    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks } = await loadModel(state.path, ext, state.id, () => turn === renders);
     const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
     if (turn !== renders) return;
     // The directions of the file's x, y and z axes on screen.
@@ -1260,7 +1292,10 @@ async function showModel() {
     const room = new THREE.PMREMGenerator(renderer), environment = room.fromScene(new RoomEnvironment(), 0.04).texture;
     room.dispose();
     scene.environment = environment;
-    $('model').replaceChildren(renderer.domElement);
+    // What is wrong with a file of the block formats, over the corner of the view (it is shown as far as it can be read).
+    const problems = blocks && blocks.problems.length ? Object.assign(document.createElement('div'), { className: 'md-problems',
+        textContent: [...blocks.problems.slice(0, 8), blocks.problems.length > 8 ? `… and ${blocks.problems.length - 8} more` : ''].filter(Boolean).join('\n') }) : null;
+    $('model').replaceChildren(renderer.domElement, ...(problems ? [problems] : []));
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(center);
     // Drawn when something changed (the view, the window, a texture that arrived), and all the
@@ -1272,6 +1307,7 @@ async function showModel() {
         if (!model || model.renderer !== renderer) return;
         const elapsed = clock.getDelta();
         if (mixer && model.playing) mixer.update(Math.min(elapsed, 0.1));
+        const flying = flyStep(Math.min(elapsed, 0.1));
         const width = $('model').clientWidth, height = $('model').clientHeight, corner = Math.round(Math.min(64, Math.max(40, Math.min(width, height) / 8)));
         renderer.setViewport(0, 0, width, height);
         renderer.clear();
@@ -1282,7 +1318,7 @@ async function showModel() {
         renderer.clearDepth();
         renderer.setViewport(width - corner - 4, height - corner - 4, corner, corner);
         renderer.render(compass, compassCamera);
-        if (mixer && model.playing) draw();
+        if ((mixer && model.playing) || flying) draw();
     };
     const draw = () => { pending = pending || requestAnimationFrame(paint); };
     const fit = () => {
@@ -1313,8 +1349,58 @@ async function showModel() {
     observer.observe($('model'));
     controls.addEventListener('change', draw);
     controls.addEventListener('start', () => { moved = true; });
+    // Flying: looking around by dragging and moving with the keys, for scenes too large to turn
+    // about a point. W A S D (or the arrows) move, Q / E go down / up, Shift goes four times as
+    // fast, the wheel sets the speed.
+    const FLY_KEYS = { w: [0, 0, -1], s: [0, 0, 1], a: [-1, 0, 0], d: [1, 0, 0], e: [0, 1, 0], q: [0, -1, 0],
+        arrowup: [0, 0, -1], arrowdown: [0, 0, 1], arrowleft: [-1, 0, 0], arrowright: [1, 0, 0] };
+    const fly = { on: false, keys: new Set(), fast: false, speed: 1, look: new THREE.Euler(0, 0, 0, 'YXZ') };
+    const flyStep = elapsed => {
+        if (!fly.on || !fly.keys.size) return false;
+        const move = new THREE.Vector3();
+        for (const key of fly.keys) move.add(new THREE.Vector3(...FLY_KEYS[key]));
+        const rise = move.y;   // up and down are the scene's, the rest the camera's
+        move.y = 0;
+        move.applyQuaternion(camera.quaternion);
+        move.y += rise;
+        if (move.lengthSq() > 0) camera.position.addScaledVector(move.normalize(), radius * 0.7 * fly.speed * (fly.fast ? 4 : 1) * elapsed);
+        return true;
+    };
+    const setFly = on => {
+        if (on === fly.on) return;
+        const reach = camera.position.distanceTo(controls.target) || radius;
+        fly.on = on;
+        fly.keys.clear();
+        controls.enabled = !on;
+        moved = true;
+        if (on) fly.look.setFromQuaternion(camera.quaternion, 'YXZ');
+        else {   // turning goes on about the point straight ahead
+            controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(reach));
+            controls.update();
+        }
+        $('model').classList.toggle('flying', on);
+        draw();
+    };
+    const canvas = renderer.domElement;
+    canvas.addEventListener('pointerdown', e => { if (fly.on && e.button === 0) canvas.setPointerCapture(e.pointerId); });
+    canvas.addEventListener('pointermove', e => {
+        if (!fly.on || !canvas.hasPointerCapture(e.pointerId)) return;
+        fly.look.y -= e.movementX * 0.004;
+        fly.look.x = Math.max(-1.55, Math.min(1.55, fly.look.x - e.movementY * 0.004));
+        camera.quaternion.setFromEuler(fly.look);
+        draw();
+    });
+    canvas.addEventListener('wheel', e => {
+        if (!fly.on || e.ctrlKey) return;
+        e.preventDefault();
+        fly.speed = Math.max(0.05, Math.min(50, fly.speed * (e.deltaY < 0 ? 1.25 : 0.8)));
+        flash(`Flying speed × ${+fly.speed.toPrecision(2)}`);
+    }, { passive: false });
     // The view as it was left, for the next model (see closeModel).
-    const view = () => moved ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
+    const view = () => {
+        if (fly.on) controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(camera.position.distanceTo(controls.target) || radius));
+        return moved ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
+    };
     // A texture with see-through parts makes its material see-through, which shows only once
     // the picture is there.
     manager.onLoad = () => {
@@ -1334,7 +1420,17 @@ async function showModel() {
     model = {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
         skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, guides: [grid, origin], view,
-        home: () => { moved = false; modelView = null; fit(); },
+        home: () => { moved = false; modelView = null; fit(); fly.look.setFromQuaternion(camera.quaternion, 'YXZ'); moved = fly.on; },
+        setFly, flying: () => fly.on,
+        // A key of the flying camera went down or up; false if it is none of them (or nobody flies).
+        flyKey: (key, down, fast) => {
+            fly.fast = fast;
+            if (!fly.on || !FLY_KEYS[key]) return false;
+            down ? fly.keys.add(key) : fly.keys.delete(key);
+            draw();
+            return true;
+        },
+        items: blocks ? blocks.items : [], allItems: ext === 'blocks.csv',
         wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.55 }),   // a pixel wide is as thin as lines get; fainter, they look finer
         solid: Object.assign(modelSolid(THREE), { side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
         modes: counts.surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(counts.lights ? ['lit'] : [])] : [],
@@ -1347,7 +1443,8 @@ async function showModel() {
     fit();
     const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
     const duration = clips.length ? Math.max(...clips.map(clip => clip.duration)) : 0;
-    state.info = [plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
+    if (store.get('model.fly') === '1') setFly(true);
+    state.info = [blocks && blocks.title, blocks ? (blockPick.index >= 0 && blocks.items.length > 1 ? blocks.items[blockPick.index] + ': ' : '') + blocks.summary : plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
         counts.lights && plural(counts.lights, 'light'), counts.bones && plural(counts.bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
         `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,
         convention.stated && `${convention.up} up${convention.handed === 'left' ? ', left-handed' : ''}`, `grid ${step}${unit}`].filter(Boolean).join(', ');
@@ -1852,7 +1949,7 @@ $('st-find').addEventListener('keydown', e => {
 async function thumbnail(msg) {
     let picture = '';
     try {
-        const ext = (/\.([^.\\]+)$/.exec(msg.path) || ['', ''])[1].toLowerCase();
+        const ext = extensionOf(msg.path);
         if (kindOf(ext) === 'model') {
             picture = await modelThumbnail(msg.path, ext, msg.width, msg.height);
         } else if (PHOTOSHOP.test(ext)) {   // the flattened picture stored in the file, on a checkerboard-free ground
@@ -2240,7 +2337,7 @@ async function load(msg) {
     state.path = msg.path;
     const folder = msg.path.endsWith('\\');   // the plugin hands over folders with a trailing backslash
     state.name = msg.path.replace(/\\$/, '').split('\\').pop();
-    state.ext = folder ? '' : (/\.([^.]+)$/.exec(state.name) || ['', ''])[1].toLowerCase();
+    state.ext = folder ? '' : extensionOf(state.name);
     state.kind = folder ? 'folder' : msg.binary ? 'binary' : kindOf(state.ext);   // binary: not text, and of no kind there is a view for
     state.size = msg.size;
     state.text = state.encoding = state.eol = '';
@@ -2296,6 +2393,10 @@ function updateStatus() {
     $('st-binary').hidden = !(file && state.pane === 'binary' && state.size > 16384);
     for (const button of $('st-binary').children) button.classList.toggle('on', (button.dataset.all === '1') === state.binaryAll);
     $('st-guides').hidden = !rigged;
+    $('st-fly').hidden = !rigged;
+    $('st-fly').classList.toggle('on', !!(model && model.flying()));
+    $('st-item').hidden = !(rigged && (model.items.length > 1 || (model.items.length && !model.allItems)));
+    if (rigged && model.items.length) $('st-item').textContent = blockPick.index < 0 ? `All ${model.items.length}` : `${blockPick.index + 1}/${model.items.length} ${model.items[blockPick.index] || ''}`.trim();
     $('st-guides').classList.toggle('on', state.showGuides);
     $('st-skeleton').hidden = !(rigged && model.skeleton);
     $('st-skeleton').classList.toggle('on', state.showSkeleton);
@@ -2357,6 +2458,20 @@ $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
 for (const button of $('st-binary').children) button.addEventListener('click', () => setBinaryAll(button.dataset.all === '1'));
 $('st-guides').addEventListener('click', () => setModelGuides(!state.showGuides));
+$('st-fly').addEventListener('click', () => {
+    if (!model) return;
+    model.setFly(!model.flying());
+    store.set('model.fly', model.flying() ? '1' : '0');
+    updateStatus();
+});
+// The next model of a block asset file (after the last: all of them), or the next map of a map file.
+$('st-item').addEventListener('click', () => {
+    if (!model || !model.items.length) return;
+    const next = blockPick.index + 1;
+    blockPick.index = next < model.items.length ? next : model.allItems ? -1 : 0;
+    modelView = null;   // another thing to look at: its own first view
+    render();
+});
 $('st-skeleton').addEventListener('click', () => setModelParts(!state.showSkeleton, state.showSkin));
 $('st-skin').addEventListener('click', () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin));   // without its skin, the skeleton at least
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
@@ -2459,6 +2574,7 @@ window.addEventListener('keydown', e => {
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
     if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
+    if (state.pane === 'model' && model && !e.ctrlKey && model.flyKey(key, true, e.shiftKey)) return done();   // flying: W A S D, Q, E, arrows
     if (state.pane === 'model' && model && key === 'home') return model.home(), done();   // back to the first view
     if (state.pane === 'model' && model && model.mixer && key === ' ' && !e.ctrlKey) return setModelPlaying(!model.playing), done();
     const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
@@ -2472,6 +2588,8 @@ window.addEventListener('keydown', e => {
     done();
 }, true);
 
+window.addEventListener('keyup', e => { if (model) model.flyKey(e.key.toLowerCase(), false, e.shiftKey); }, true);
+window.addEventListener('blur', () => { if (model) for (const key of ['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']) model.flyKey(key, false, false); });
 window.addEventListener('wheel', e => {
     // Sideways in a table: moved here, header and cells in one step. (Left to the browser, the
     // cells move at once and the header only when the page hears of it, a moment behind.)
