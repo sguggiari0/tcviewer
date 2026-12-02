@@ -357,32 +357,29 @@ function addInstances(THREE, group, kind, instances) {
     }
 }
 
-// From where to where along X the instances of a kind reach (for standing models side by side).
-function reachX(kind, instances, reach) {
+// From where to where along X and Z the instances of a kind reach.
+function reachXZ(kind, instances, reach) {
     const m = instances.matrices, low = kind.box.min, high = kind.box.max;
     for (let i = 0; i < instances.count * 16; i += 16) {
         for (let corner = 0; corner < 8; corner++) {
-            const x = m[i] * (corner & 1 ? high.x : low.x) + m[i + 4] * (corner & 2 ? high.y : low.y) + m[i + 8] * (corner & 4 ? high.z : low.z) + m[i + 12];
-            if (x < reach.min) reach.min = x;
-            if (x > reach.max) reach.max = x;
+            const bx = corner & 1 ? high.x : low.x, by = corner & 2 ? high.y : low.y, bz = corner & 4 ? high.z : low.z;
+            const x = m[i] * bx + m[i + 4] * by + m[i + 8] * bz + m[i + 12], z = m[i + 2] * bx + m[i + 6] * by + m[i + 10] * bz + m[i + 14];
+            if (x < reach.minX) reach.minX = x;
+            if (x > reach.maxX) reach.maxX = x;
+            if (z < reach.minZ) reach.minZ = z;
+            if (z > reach.maxZ) reach.maxZ = z;
         }
     }
 }
 
-// The model to show first: the scene of the file if it has one (the first model that places
-// others and is placed by none), else all models side by side (-1).
-function firstPick(models) {
-    const placed = new Set();
-    for (const model of models) for (const placement of model.placements) placed.add(placement.model);
-    const scenes = models.filter(model => model.placements.length);
-    return scenes.length ? models.indexOf(scenes.find(model => !placed.has(model.name)) || scenes[0]) : -1;
-}
+// Instead of the number of a model: all models of the file at once.
+const ALL_IN_A_ROW = -1, ALL_IN_PLACE = -2;
 
 const plural = (count, word) => `${count.toLocaleString('en-US')} ${word}${count === 1 ? '' : 's'}`;
 
 // What the viewer asks for: the scene of a file, the names to choose from, and the problems.
 //   name             the file's name (to tell it from the files it includes)
-//   pick             which model to show; -1: all side by side; null: what suits the file (returned as `pick`)
+//   pick             which model to show; -1: all in a row; -2: all in place; null: what suits the file (returned as `pick`)
 //   readFile(path)   resolves to the text of another .blocks file, the path relative to the shown file's folder
 //   readBeside()     resolves to the other .blocks files of that folder, [{ name, text }]: the models
 //                    "the application provides" (spec 7), asked for only when a name is found nowhere else
@@ -489,27 +486,58 @@ async function build(THREE, { name, text, pick, readFile, readBeside, loadMesh }
         return parts;
     }
 
-    const main = await addFile(name, text), models = main.models;
-    if (pick === null || pick === undefined) pick = firstPick(models);
-    if (!(pick >= 0 && pick < models.length)) pick = -1;
-    // One model, or all of them side by side along X: each moved so that it begins where the
-    // one before ended, plus a gap.
+    const main = await addFile(name, text), models = main.models, keys = main.keys;
+    // Several models can be shown at once in two ways: in a row (assets, each made around its
+    // own origin) or in place (the pieces of one scene, each where its coordinates put it; of
+    // these only the models that no other model of the file places, the rest being their parts).
+    const placed = new Set();
+    for (const model of models) for (const placement of model.placements) placed.add(placement.model);
+    const roots = models.filter(model => !placed.has(model.name));
+    // From where to where a model reaches along X and Z.
+    const reachOf = parts => {
+        const reach = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+        for (const [key, instances] of parts.kinds) reachXZ(kinds.get(key), instances, reach);
+        for (const copy of parts.copies) {
+            const box = new THREE.Box3().setFromObject(copy.object).applyMatrix4(copy.matrix);
+            Object.assign(reach, { minX: Math.min(reach.minX, box.min.x), maxX: Math.max(reach.maxX, box.max.x), minZ: Math.min(reach.minZ, box.min.z), maxZ: Math.max(reach.maxZ, box.max.z) });
+        }
+        return reach;
+    };
+    // What suits the file (spec: the key "layout" says it, "row" or "place"). Without the key:
+    // a file with one scene opens on it, one with several scenes shows them in place; models
+    // without placements are assets if most of them stand on their origin, else pieces in place.
+    if (pick === null || pick === undefined) {
+        const scenes = roots.filter(model => model.placements.length);
+        if (keys.layout === 'row') pick = ALL_IN_A_ROW;
+        else if (keys.layout === 'place') pick = ALL_IN_PLACE;
+        else if (scenes.length === 1) pick = models.indexOf(scenes[0]);
+        else if (scenes.length > 1) pick = ALL_IN_PLACE;
+        else if (models.some(model => model.placements.length)) pick = models.findIndex(model => model.placements.length);   // only cycles: the first of them
+        else {
+            let centred = 0, filled = 0;
+            for (const model of models) {
+                const reach = reachOf(flat.get(model) || await flatten(model, main, []));
+                if (!(reach.maxX >= reach.minX)) continue;
+                filled++;
+                const slackX = (reach.maxX - reach.minX) * 0.05, slackZ = (reach.maxZ - reach.minZ) * 0.05;
+                if (reach.minX <= slackX && reach.maxX >= -slackX && reach.minZ <= slackZ && reach.maxZ >= -slackZ) centred++;
+            }
+            pick = filled > 1 && centred * 2 < filled ? ALL_IN_PLACE : ALL_IN_A_ROW;
+        }
+    }
+    if (pick !== ALL_IN_PLACE && !(pick >= 0 && pick < models.length)) pick = ALL_IN_A_ROW;
     let all = emptyParts();
     if (pick >= 0) {
         all = await flatten(models[pick], main, []);
-    } else {
+    } else if (pick === ALL_IN_PLACE) {
+        for (const model of roots.length ? roots : models) addParts(THREE, all, flat.get(model) || await flatten(model, main, []), IDENTITY);
+    } else {   // along X: each moved so that it begins where the one before ended, plus a gap
         let x = 0;
         for (const model of models) {
-            const parts = flat.get(model) || await flatten(model, main, []), reach = { min: Infinity, max: -Infinity };
-            for (const [key, instances] of parts.kinds) reachX(kinds.get(key), instances, reach);
-            for (const copy of parts.copies) {
-                const box = new THREE.Box3().setFromObject(copy.object).applyMatrix4(copy.matrix);
-                reach.min = Math.min(reach.min, box.min.x);
-                reach.max = Math.max(reach.max, box.max.x);
-            }
-            if (!(reach.max >= reach.min)) continue;   // nothing in it
-            addParts(THREE, all, parts, matrixOf(THREE, [models.length > 1 ? x - reach.min : 0, 0, 0], [0, 0, 0], 1, 1, 1));
-            x += (reach.max - reach.min) + Math.max(0.5, (reach.max - reach.min) * 0.25);
+            const parts = flat.get(model) || await flatten(model, main, []), reach = reachOf(parts);
+            if (!(reach.maxX >= reach.minX)) continue;   // nothing in it
+            addParts(THREE, all, parts, matrixOf(THREE, [models.length > 1 ? x - reach.minX : 0, 0, 0], [0, 0, 0], 1, 1, 1));
+            x += (reach.maxX - reach.minX) + Math.max(0.5, (reach.maxX - reach.minX) * 0.25);
         }
     }
     const group = new THREE.Group();
@@ -521,13 +549,13 @@ async function build(THREE, { name, text, pick, readFile, readBeside, loadMesh }
         group.add(holder);
     }
 
-    const one = pick >= 0 ? models[pick] : null, keys = main.keys;
+    const one = pick >= 0 ? models[pick] : null;
     const summary = [
         one ? (one.path !== null ? 'mesh file' : [one.shapes.length && plural(one.shapes.length, 'shape'), one.placements.length && plural(one.placements.length, 'placement')].filter(Boolean).join(', ') || 'empty')
-            : plural(models.length, 'model'),
+            : pick === ALL_IN_PLACE ? plural(roots.length || models.length, 'model') + ' in place' : plural(models.length, 'model'),
         keys.forward && keys.forward !== '+z' ? `faces ${keys.forward}` : '',
     ].filter(Boolean).join(', ');
-    return { object: group, title: keys.title || '', items: models.map(model => model.name), pick, problems, summary };
+    return { object: group, title: keys.title || '', items: models.map(model => model.name), pick, roots: (roots.length || models.length), problems, summary };
 }
 
 return { parse, build };

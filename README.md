@@ -178,9 +178,15 @@ made of it, and what the file says about it (colours, shininess, opacity, textur
 
 **Block assets.** A plain-text format of our own, `.blocks`, is shown as a 3D scene too. Such
 a file holds models built from boxes, cylinders, spheres and wedges, models taken from mesh
-files, and models that place other models (scenes, maps). A file with a scene opens on it; a
-file of plain models shows them all side by side. A button in the status bar opens a list of
-the models to choose from, with an entry for all of them. A placed model is looked for in the file itself, then in the files
+files, and models that place other models (scenes, maps). A list in the status bar chooses
+what is shown: one model, **all in a row** (side by side, for a file of assets that are each
+made around their own origin) or **all in place** (every model where its own coordinates put
+it, for a file whose models are the pieces of one scene; models that another model places are
+its parts and are not drawn a second time). No model that places the others is needed. What
+a file opens with is said by its key `layout` (`k layout row` or `k layout place`). Without
+it, a file with one scene opens on that scene and one with several scenes shows them in
+place; a file of plain models shows them in a row if most of them stand on their origin, and
+in place if not. A placed model is looked for in the file itself, then in the files
 it includes, then in the other `.blocks` files of its folder. What a file gets wrong (an
 unknown keyword or colour, a line with the wrong number of numbers, a model that cannot be
 found, a placement cycle) is listed over the corner of the view, with line numbers, and the

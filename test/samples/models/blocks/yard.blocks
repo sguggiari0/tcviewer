@@ -1,0 +1,15 @@
+# Pieces of one scene, each in the scene's coordinates: no model places the others.
+k blocks 1
+k title Yard
+k layout place
+c a #d9c9a3
+c b #5a8a3a
+c r #b5523a
+m North
+b hall a 0 1.5 -10 8 3 4
+m East
+b shed r 12 1 0 3 2 6
+m Field
+b grass b 0 -0.05 0 30 0.1 26
+m Tower
+y body a -11 4 6 3 8

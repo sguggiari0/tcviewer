@@ -2448,7 +2448,7 @@ function updateStatus() {
     $('st-fly').hidden = !rigged;
     $('st-fly').classList.toggle('on', !!(model && model.flying()));
     $('st-item').hidden = !(rigged && (model.items.length > 1 || (model.items.length && !model.allItems)));
-    if (rigged && model.items.length) $('st-item').textContent = blockPick.index < 0 ? `All ${model.items.length}` : model.items[blockPick.index] || '';
+    if (rigged && model.items.length) $('st-item').textContent = blockPick.index === -1 ? 'All in a row' : blockPick.index === -2 ? 'All in place' : model.items[blockPick.index] || '';
     $('st-play').hidden = !(rigged && model.clips.length);
     $('st-play').classList.toggle('on', !!(model && model.playing));
     $('st-play').textContent = model && model.playing ? 'Pause' : 'Play';
@@ -2560,7 +2560,7 @@ $('st-show').addEventListener('click', e => openMenu(e.currentTarget, () => !mod
     ...(model.skeleton ? [{ label: 'Skeleton', on: state.showSkeleton, stay: true, pick: () => setModelParts(!state.showSkeleton, state.showSkin) }] : []),
     ...(model.hasSkin ? [{ label: 'Skin (the meshes on the skeleton)', on: state.showSkin, stay: true, pick: () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin) }] : []),   // without its skin, the skeleton at least
 ]));
-// The models of a block file, with an entry for all of them side by side.
+// The models of a block file, with entries for all of them: side by side, or each in its place.
 $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
     if (!model) return [];
     const choose = index => () => {
@@ -2569,7 +2569,9 @@ $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
         modelView = null;   // another thing to look at: its own first view
         render();
     };
-    return [...(model.allItems && model.items.length > 1 ? [{ label: `All ${model.items.length}`, on: blockPick.index < 0, pick: choose(-1) }] : []),
+    return [...(model.allItems && model.items.length > 1 ? [
+        { label: `All in a row: the ${model.items.length} models side by side`, on: blockPick.index === -1, pick: choose(-1) },
+        { label: 'All in place: every model where its coordinates put it', on: blockPick.index === -2, pick: choose(-2) }] : []),
         ...model.items.map((name, index) => ({ label: name, on: index === blockPick.index, pick: choose(index) }))];
 }));
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
