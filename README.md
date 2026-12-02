@@ -71,10 +71,13 @@ from the plugin, put a condition into the detect string, for example
 ### Images
 
 Images are shown in the top left corner at 100 %: one image pixel per screen pixel, whatever
-the display scaling. A picture larger than the view can be dragged or scrolled; **Fit** shrinks
-it to the view (Lister's own "fit to window" option switches it too), **Fill** makes it as
-large as the view allows, also a smaller one. The zoom chosen, or Fit, or Fill, holds for the
+the display scaling. A picture larger than the view can be dragged or scrolled. The status bar
+has a list for how the picture is sized: **Zoom** (100 %, or as zoomed by hand), **Fit** (a
+larger picture is shrunk to the view; Lister's own "fit to window" option switches it too) and
+**Fill** (as large as the view allows, also a smaller picture). What is chosen holds for the
 pictures looked at next, until it is changed (a click on the percentage goes back to 100 %).
+A second list says how an enlarged picture is drawn: **Auto** (smooth, and as single pixels
+from 200 %), **Nearest** (every pixel a square), **Bilinear** or **Bicubic**.
 Transparent areas get a
 checkerboard, which **Checker** switches off. Animated GIFs play. The status bar gives the size
 in pixels, the colour format, frames / icon sizes / layers, the resolution if the file states
@@ -135,7 +138,8 @@ and at the end the notices stored in the file (designer, foundry, copyright, lic
 A 3D model is shown in a grey viewport over a faint ground grid (fine lines one step apart,
 stronger ones every ten; a step is one unit of the file, or one meter where the file states
 centimeters or millimeters), with the axes at the origin (x red, y green, z blue, one step long) and, in
-the top right corner, how the axes are turned. **Grid** switches grid and axes off. Materials
+the top right corner, how the axes are turned (**Show** in the status bar switches grid and axes
+off). Materials
 and textures are those the file names (taken from next to it). Drag turns the model, the right
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
 view. A view chosen by hand stays for the models looked at next, until Home is pressed.
@@ -144,13 +148,18 @@ view. A view chosen by hand stays for the models looked at next, until Home is p
 suits large scenes: W A S D or the arrow keys move, Q / E go down / up, dragging looks around,
 the wheel sets the speed and Shift goes four times as fast.
 
-The status bar switches how the model is drawn (remembered): **Wire** (black wireframe),
+A list in the status bar switches how the model is drawn (remembered): **Wire** (black wireframe),
 **Solid** (plain grey, lit from beside the camera), **Textured** (its materials and textures,
 lit the same way and softly from all around) and **Lit** (its materials under the lights the
 file itself contains). Only what a file has is on offer: an STL file has no materials, so
 there is no Textured; most files have no lights, so there is no Lit. A model with a skeleton
-gets **Skeleton** (show the bones) and **Skin** (hide the meshes); one with animations gets
-**Play** (also Space) and, if there are several, a button that steps through them.
+gets **Skeleton** (show the bones) and **Skin** (hide the meshes) under **Show**; one with animations gets
+**Play** (also Space) and, if there are several, a list of them.
+
+Large scenes stay quick to turn and fly through: a block file's solids and placed meshes are
+drawn as instances (millions of them, a few draw calls, and only the parts of the scene in
+view), and a model of thousands of small objects that do not move is drawn as a few merged
+ones (`app/model-batch.js`).
 
 The model is shown the way its file means it: with z up where the file or its format says so,
 mirrored for a left-handed one. The status bar counts objects, triangles, vertices, lights,
@@ -279,7 +288,7 @@ rest, mostly with existing libraries:
 
 Own code on the web side: `app/app.js` (the views and their glue), `app/app.css`,
 `app/office.js` (readers for OpenDocument Text, PowerPoint and RTF), `app/model-formats.js`
-(readers for X3D and DirectX models), `app/blocks-format.js` (the block asset format),
+(readers for X3D and DirectX models), `app/blocks-format.js` (the block asset format), `app/model-batch.js`,
 `app/step-worker.js`, and `app/mode-luau.js`, a Lua/Luau
 grammar for Ace. The licences of the libraries are next to them in `app/vendor/`.
 

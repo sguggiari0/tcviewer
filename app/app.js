@@ -78,6 +78,7 @@ const state = {
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, checker: true, shownZoom: 1,
     scale: 'zoom',   // how an image is sized: zoom (by state.zoom) | fit (shrunk to the view if larger) | fill (as large as the view lets it be)
+    smooth: 'auto',   // how an enlarged image is drawn: auto (smooth, pixels from 200 %) | nearest | bilinear | bicubic
     info: '',
 };
 let hostWrap = false;    // word wrap as last set in Total Commander
@@ -422,6 +423,7 @@ function setPicture(element) {
 function closeImage() {
     setPicture(new Image());   // lets go of the picture and stops an animation
     state.image = null;
+    sharpen();
 }
 
 // The colour format as Windows describes the decoded pixels, e.g. "32bpp BGRA" -> "RGBA 8-bit".
@@ -449,7 +451,7 @@ function hasTransparency(picture, width, height) {
 async function showImage() {
     const turn = renders;
     const local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
-    let picture, width, height, details = [];
+    let picture, width, height, details = [], info = null;
     if (PHOTOSHOP.test(state.ext)) {
         await loadScript('vendor/ag-psd/bundle.js');
         const response = await fetch('/file/' + local, { cache: 'no-store' });
@@ -465,7 +467,7 @@ async function showImage() {
     } else {
         picture = new Image();
         picture.src = (CODEC_IMAGES.test(state.ext) ? '/png/' : '/file/') + local;
-        const [info] = await Promise.all([
+        [info] = await Promise.all([
             fetch('/info/' + local).then(response => response.ok ? response.json() : null).catch(() => null),
             picture.decode(),   // fails for a file that is not what its extension says
         ]);
@@ -484,6 +486,8 @@ async function showImage() {
     state.zoom = Number(store.get('image.zoom')) || 1;
     state.scale = store.get('image.scale') || (store.get('image.fit') === '1' || hostFit ? 'fit' : 'zoom');
     state.checker = store.get('image.checker') !== '0';
+    state.smooth = SMOOTH_NAMES[store.get('image.smooth')] ? store.get('image.smooth') : 'auto';
+    state.image.animated = !!info && info.frames > 1 && state.ext !== 'ico';
     layoutImage();
     $('image').scrollTo(0, 0);
 }
@@ -499,9 +503,11 @@ function layoutImage() {
     state.shownZoom = zoom;
     picture.style.width = Math.max(1, Math.floor(width * zoom)) / dpr + 'px';
     picture.style.height = Math.max(1, Math.floor(height * zoom)) / dpr + 'px';
-    picture.style.imageRendering = zoom >= 2 ? 'pixelated' : '';
+    // An enlarged picture is drawn as chosen in the status bar (see sharpen() for bicubic).
+    picture.style.imageRendering = zoom > 1 && (state.smooth === 'nearest' || (state.smooth === 'auto' && zoom >= 2)) ? 'pixelated' : '';
     picture.classList.toggle('checker', state.checker && state.image.transparent);
     box.classList.toggle('pannable', box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight);
+    sharpen();
     updateStatus();
 }
 
@@ -538,6 +544,36 @@ function setScale(scale) {
     if (scale === 'zoom') $('image').scrollTo(0, 0);
 }
 
+// How an enlarged picture is drawn: 'auto', 'nearest', 'bilinear' or 'bicubic'.
+function setSmooth(smooth) {
+    state.smooth = smooth;
+    store.set('image.smooth', smooth);
+    layoutImage();
+}
+
+// Bicubic. The browser engine enlarges a picture bilinearly or as squares, so for this an
+// enlarged picture is drawn anew, on a canvas that covers the part of it in view; the picture
+// itself stays in place, unseen, for its size and for scrolling. Not for an animation (the
+// canvas would show one frame of it), which stays bilinear.
+function sharpen() {
+    const picture = $('picture'), box = $('image'), canvas = $('im-sharp'), dpr = window.devicePixelRatio || 1, zoom = state.shownZoom;
+    const wanted = !!state.image && state.smooth === 'bicubic' && zoom > 1 && !state.image.animated && state.ext !== 'svg';
+    canvas.hidden = !wanted;
+    picture.style.visibility = wanted ? 'hidden' : '';
+    if (!wanted) return;
+    const width = Math.max(1, Math.round(Math.min(box.clientWidth, picture.offsetWidth - box.scrollLeft) * dpr));
+    const height = Math.max(1, Math.round(Math.min(box.clientHeight, picture.offsetHeight - box.scrollTop) * dpr));
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+    Object.assign(canvas.style, { left: box.scrollLeft + 'px', top: box.scrollTop + 'px', width: width / dpr + 'px', height: height / dpr + 'px',
+        backgroundPosition: `${-box.scrollLeft % 16}px ${-box.scrollTop % 16}px` });   // the checkerboard stays where the picture's is
+    canvas.classList.toggle('checker', state.checker && state.image.transparent);
+    const context = canvas.getContext('2d');
+    context.clearRect(0, 0, width, height);
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';   // bicubic, for a picture drawn larger than it is
+    context.drawImage(picture, box.scrollLeft * dpr / zoom, box.scrollTop * dpr / zoom, width / zoom, height / zoom, 0, 0, width, height);
+}
+
 function setChecker(checker) {
     state.checker = checker;
     store.set('image.checker', checker ? '1' : '0');
@@ -557,7 +593,7 @@ function setChecker(checker) {
         if (box.hasPointerCapture(e.pointerId)) box.scrollBy(-e.movementX, -e.movementY);
     });
     for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => box.classList.remove('panning'));
-    box.addEventListener('scroll', () => reportPercent());
+    box.addEventListener('scroll', () => { reportPercent(); sharpen(); });
     window.addEventListener('resize', () => state.pane === 'image' && layoutImage());
 }
 
@@ -1156,7 +1192,7 @@ async function loadModel(path, ext, stamp, current = () => true) {
         if (!node.geometry || !node.geometry.attributes.position) return;   // lights and cameras do not count for the box
         box.expandByObject(node);
         counts.meshes++;
-        counts.vertices += node.geometry.attributes.position.count;
+        counts.vertices += node.geometry.attributes.position.count * (node.isInstancedMesh ? node.count : 1);
         if (!node.isMesh) return;
         counts.surfaces++;
         counts.triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3 * (node.isInstancedMesh ? node.count : 1);
@@ -1169,6 +1205,11 @@ async function loadModel(path, ext, stamp, current = () => true) {
         node.userData.material = node.material;   // its own, for the modes that show it
     });
     if (!counts.meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
+    // Many small objects that do not move are drawn together (see model-batch.js).
+    if (counts.surfaces >= 64 && !counts.bones && !clips.length && !blocks) {
+        await loadScript('model-batch.js');
+        tcvBatch(THREE, object);
+    }
     return { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks, settled: () => pending <= 0 };
 }
 
@@ -1233,7 +1274,7 @@ async function modelThumbnail(path, ext, width, height) {
 // models looked at next.
 async function showModel() {
     const turn = renders, ext = state.ext;
-    closeItemMenu();
+    closeMenu();
     const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks } = await loadModel(state.path, ext, state.id, () => turn === renders);
     const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
     if (turn !== renders) return;
@@ -1470,6 +1511,7 @@ function setModelMode(wanted, remember = true) {
     model.root.traverse(node => {
         if (node.isMesh) {
             node.material = mode === 'wire' ? model.wire : mode === 'solid' ? model.solid : node.userData.material;
+            if (node.userData.colors) node.instanceColor = mode === 'wire' || mode === 'solid' ? null : node.userData.colors;   // block solids: their colours only with their materials
             node.visible = node.userData.shown !== false && (state.showSkin || !model.hasSkin);
         }
         if (node.isLight) node.visible = mode === 'lit' && node.userData.shown !== false;
@@ -2392,35 +2434,28 @@ function updateStatus() {
     $('st-wrap').classList.toggle('on', state.wrap);
     $('st-checker').hidden = !(image && state.image.transparent);
     $('st-checker').classList.toggle('on', state.checker);
-    $('st-fit').hidden = $('st-fill').hidden = $('st-zoom').hidden = !image;
-    $('st-fit').classList.toggle('on', state.scale === 'fit');
-    $('st-fill').classList.toggle('on', state.scale === 'fill');
+    $('st-scale').hidden = $('st-zoom').hidden = !image;
+    $('st-scale').textContent = SCALE_NAMES[state.scale];
+    $('st-smooth').hidden = !(image && state.ext !== 'svg');   // a vector picture has no pixels to enlarge
+    $('st-smooth').textContent = SMOOTH_NAMES[state.smooth];
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
     $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
     const rigged = file && state.pane === 'model' && model;
     $('st-binary').hidden = !(file && state.pane === 'binary' && state.size > 16384);
     for (const button of $('st-binary').children) button.classList.toggle('on', (button.dataset.all === '1') === state.binaryAll);
-    $('st-guides').hidden = !rigged;
+    $('st-show').hidden = !rigged;
     $('st-fly').hidden = !rigged;
     $('st-fly').classList.toggle('on', !!(model && model.flying()));
     $('st-item').hidden = !(rigged && (model.items.length > 1 || (model.items.length && !model.allItems)));
-    if ($('st-item').hidden) closeItemMenu();
-    if (rigged && model.items.length) $('st-item').textContent = blockPick.index < 0 ? `All ${model.items.length}` : `${blockPick.index + 1}/${model.items.length} ${model.items[blockPick.index] || ''}`.trim();
-    $('st-guides').classList.toggle('on', state.showGuides);
-    $('st-skeleton').hidden = !(rigged && model.skeleton);
-    $('st-skeleton').classList.toggle('on', state.showSkeleton);
-    $('st-skin').hidden = !(rigged && model.hasSkin);
-    $('st-skin').classList.toggle('on', state.showSkin);
+    if (rigged && model.items.length) $('st-item').textContent = blockPick.index < 0 ? `All ${model.items.length}` : model.items[blockPick.index] || '';
     $('st-play').hidden = !(rigged && model.clips.length);
     $('st-play').classList.toggle('on', !!(model && model.playing));
     $('st-play').textContent = model && model.playing ? 'Pause' : 'Play';
     $('st-clip').hidden = !(rigged && model.clips.length > 1);
-    if (rigged && model.clips.length > 1) $('st-clip').textContent = `${model.clip + 1}/${model.clips.length} ${model.clips[model.clip].name || ''}`.trim();
-    for (const button of $('st-model').children) {
-        button.hidden = !(model && model.modes.includes(button.dataset.mode));
-        button.classList.toggle('on', button.dataset.mode === state.modelMode);
-    }
+    if (rigged && model.clips.length > 1) $('st-clip').textContent = model.clips[model.clip].name || `Animation ${model.clip + 1}`;
+    $('st-model').textContent = MODE_NAMES[state.modelMode] || '';
+    if (menuOwner && menuOwner.hidden) closeMenu();
     $('st-zoom').textContent = Math.round(state.shownZoom * 100) + '%';
     $('st-enc').textContent = file ? state.encoding : '';
     $('st-eol').textContent = file ? state.eol : '';
@@ -2462,50 +2497,83 @@ $('st-formatted').addEventListener('click', () => setRaw(false));
 $('st-raw').addEventListener('click', () => setRaw(true));
 $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
 $('st-checker').addEventListener('click', () => setChecker(!state.checker));
-$('st-fit').addEventListener('click', () => setScale(state.scale === 'fit' ? 'zoom' : 'fit'));
-$('st-fill').addEventListener('click', () => setScale(state.scale === 'fill' ? 'zoom' : 'fill'));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
-for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
 for (const button of $('st-binary').children) button.addEventListener('click', () => setBinaryAll(button.dataset.all === '1'));
-$('st-guides').addEventListener('click', () => setModelGuides(!state.showGuides));
 $('st-fly').addEventListener('click', () => {
     if (!model) return;
     model.setFly(!model.flying());
     store.set('model.fly', model.flying() ? '1' : '0');
     updateStatus();
 });
-// The models of a block file to choose from: a list that opens upwards from its button, with
-// an entry for all of them side by side.
-function closeItemMenu() { $('st-menu').hidden = true; }
-$('st-item').addEventListener('click', () => {
+// --- menus of the status bar ----------------------------------------------------------
+// Where there are several things to choose from, a button of the status bar opens a list
+// upwards. entries() gives [{ label, on, pick, stay }]: `on` gets a tick, `stay` keeps the list
+// open after the click (for things that are switched on and off).
+let menuOwner = null;
+function closeMenu() {
+    $('st-menu').hidden = true;
+    menuOwner = null;
+}
+function openMenu(button, entries) {
     const menu = $('st-menu');
-    if (!menu.hidden) return closeItemMenu();
-    if (!model || !model.items.length) return;
-    const entries = [...(model.allItems && model.items.length > 1 ? [[-1, `All ${model.items.length}`]] : []), ...model.items.map((name, index) => [index, name])];
-    menu.replaceChildren(...entries.map(([index, label]) => {
-        const entry = Object.assign(document.createElement('div'), { textContent: label, className: index === blockPick.index ? 'on' : '' });
-        entry.addEventListener('click', () => {
-            closeItemMenu();
-            if (index === blockPick.index) return;
-            blockPick.index = index;
-            modelView = null;   // another thing to look at: its own first view
-            render();
+    if (menuOwner === button) return closeMenu();
+    menuOwner = button;
+    const fill = () => menu.replaceChildren(...entries().map(entry => {
+        const item = Object.assign(document.createElement('div'), { textContent: entry.label, className: entry.on ? 'on' : '' });
+        item.addEventListener('click', () => {
+            if (!entry.stay) closeMenu();
+            entry.pick();
+            if (entry.stay && menuOwner === button) fill();
         });
-        return entry;
+        return item;
     }));
+    fill();
     menu.hidden = false;
-    const at = $('st-item').getBoundingClientRect();
+    const at = button.getBoundingClientRect();
     menu.style.bottom = (window.innerHeight - at.top) + 'px';
     menu.style.left = Math.max(0, Math.min(at.left, window.innerWidth - menu.offsetWidth)) + 'px';
     const current = menu.querySelector('.on');
     if (current) current.scrollIntoView({ block: 'nearest' });
-});
-window.addEventListener('pointerdown', e => { if (!$('st-menu').hidden && !e.target.closest('#st-menu, #st-item')) closeItemMenu(); }, true);
-window.addEventListener('blur', closeItemMenu);
-$('st-skeleton').addEventListener('click', () => setModelParts(!state.showSkeleton, state.showSkin));
-$('st-skin').addEventListener('click', () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin));   // without its skin, the skeleton at least
+}
+window.addEventListener('pointerdown', e => { if (menuOwner && !e.target.closest('#st-menu') && !menuOwner.contains(e.target)) closeMenu(); }, true);
+window.addEventListener('blur', closeMenu);
+
+const SCALE_NAMES = { zoom: 'Zoom', fit: 'Fit', fill: 'Fill' };
+$('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => [
+    { label: 'Zoom: 100 %, or as zoomed by hand', on: state.scale === 'zoom', pick: () => setScale('zoom') },
+    { label: 'Fit: shrink a larger picture to the window', on: state.scale === 'fit', pick: () => setScale('fit') },
+    { label: 'Fill: as large as the window, also a smaller picture', on: state.scale === 'fill', pick: () => setScale('fill') },
+]));
+const SMOOTH_NAMES = { auto: 'Auto', nearest: 'Nearest', bilinear: 'Bilinear', bicubic: 'Bicubic' };
+$('st-smooth').addEventListener('click', e => openMenu(e.currentTarget, () => [
+    { label: 'Auto: smooth, single pixels from 200 %', on: state.smooth === 'auto', pick: () => setSmooth('auto') },
+    { label: 'Nearest: every pixel a square', on: state.smooth === 'nearest', pick: () => setSmooth('nearest') },
+    { label: 'Bilinear: smooth', on: state.smooth === 'bilinear', pick: () => setSmooth('bilinear') },
+    { label: 'Bicubic: smooth, with sharper edges', on: state.smooth === 'bicubic', pick: () => setSmooth('bicubic') },
+]));
+const MODE_NAMES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
+const MODE_HINTS = { wire: 'Wire: the edges of the triangles', solid: 'Solid: shaded, without materials', textured: 'Textured: with materials and textures', lit: 'Lit: with materials, under the lights in the file' };
+$('st-model').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.modes.map(mode => ({ label: MODE_HINTS[mode], on: mode === state.modelMode, pick: () => setModelMode(mode) })) : []));
+// What is drawn besides the model, and of a rigged one.
+$('st-show').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [
+    { label: 'Grid and axes', on: state.showGuides, stay: true, pick: () => setModelGuides(!state.showGuides) },
+    ...(model.skeleton ? [{ label: 'Skeleton', on: state.showSkeleton, stay: true, pick: () => setModelParts(!state.showSkeleton, state.showSkin) }] : []),
+    ...(model.hasSkin ? [{ label: 'Skin (the meshes on the skeleton)', on: state.showSkin, stay: true, pick: () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin) }] : []),   // without its skin, the skeleton at least
+]));
+// The models of a block file, with an entry for all of them side by side.
+$('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
+    if (!model) return [];
+    const choose = index => () => {
+        if (index === blockPick.index) return;
+        blockPick.index = index;
+        modelView = null;   // another thing to look at: its own first view
+        render();
+    };
+    return [...(model.allItems && model.items.length > 1 ? [{ label: `All ${model.items.length}`, on: blockPick.index < 0, pick: choose(-1) }] : []),
+        ...model.items.map((name, index) => ({ label: name, on: index === blockPick.index, pick: choose(index) }))];
+}));
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
-$('st-clip').addEventListener('click', () => setModelClip(model.clip + 1));
+$('st-clip').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.clips.map((clip, index) => ({ label: clip.name || `Animation ${index + 1}`, on: index === model.clip, pick: () => setModelClip(index) })) : []));
 $('st-zoom').addEventListener('click', () => zoomImage(0));
 
 // --- scrolling, searching, copying (Lister commands) -------------------------
@@ -2603,7 +2671,7 @@ window.addEventListener('keydown', e => {
     if (e.target instanceof HTMLInputElement) return;   // typing in the editor's search box
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
-    if (!$('st-menu').hidden && key === 'escape') return closeItemMenu(), done();
+    if (menuOwner && key === 'escape') return closeMenu(), done();
     if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
     if (state.pane === 'model' && model && !e.ctrlKey && model.flyKey(key, true, e.shiftKey)) return done();   // flying: W A S D, Q, E, arrows
     if (state.pane === 'model' && model && key === 'home') return model.home(), done();   // back to the first view
