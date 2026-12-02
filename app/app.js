@@ -20,9 +20,8 @@ window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason &
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
 const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview', model: 'Model', material: 'Materials' };
-// The extension of a file name, in lower case. Two kinds of file have a double one: block
-// assets (.blocks.csv) and block maps (.map.csv), which are 3D models and not tables.
-const extensionOf = name => (/\.((?:blocks|map)\.csv)$/i.exec(name) || /\.([^.\\\/]+)$/.exec(name) || ['', ''])[1].toLowerCase();
+// The extension of a file name, in lower case.
+const extensionOf = name => (/\.([^.\\\/]+)$/.exec(name) || ['', ''])[1].toLowerCase();
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
@@ -35,7 +34,7 @@ const kindOf = ext =>
     /^(ttf|otf|woff2?)$/.test(ext) ? 'font' :
     /^(avi|wmv|mpe?g)$/.test(ext) ? 'still' :
     ext === 'mtl' ? 'material' :
-    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd[acz]?|x3d|x|wrl|step|stp|blocks\.csv|map\.csv)$/.test(ext) ? 'model' :
+    /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd[acz]?|x3d|x|wrl|step|stp|blocks)$/.test(ext) ? 'model' :
     /^(exe|dll|sys|ocx|cpl|scr|drv|efi|mui|ax|pyd|node|com|w[lcfd]x(64)?)$/.test(ext) ? 'program' :
     /^(zip|cbz|jar|apk|epub|whl|nupkg|vsix|xpi|war|aar|kmz|ipa|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|zst|cab|iso|cbr|cb7|cpio|lzh)$/.test(ext) ? 'archive' :
     /^(mp3|wav|flac|ogg|oga|opus|m4a|aac|weba)$/.test(ext) ? 'audio' :
@@ -916,19 +915,19 @@ function showDocument() {
 
 // --- 3D models ------------------------------------------------------------------
 
-const MODEL_FORMATS = { 'blocks.csv': 'Block assets', 'map.csv': 'Block map', obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio',
+const MODEL_FORMATS = { blocks: 'Block assets', obj: 'Wavefront OBJ', stl: 'STL', ply: 'PLY', gltf: 'glTF', glb: 'glTF', fbx: 'FBX', dae: 'Collada', '3mf': '3MF', '3ds': '3D Studio',
     usd: 'USD', usda: 'USD', usdc: 'USD', usdz: 'USD', x3d: 'X3D', x: 'DirectX', wrl: 'VRML', step: 'STEP', stp: 'STEP' };
 // The module of three.js that loads a format, and the name of the loader in it.
 const MODEL_LOADERS = { obj: ['OBJLoader'], stl: ['STLLoader'], ply: ['PLYLoader'], gltf: ['GLTFLoader'], glb: ['GLTFLoader'], fbx: ['FBXLoader'], dae: ['ColladaLoader'],
     '3mf': ['3MFLoader', 'ThreeMFLoader'], '3ds': ['TDSLoader'], usd: ['USDLoader'], usda: ['USDLoader'], usdc: ['USDLoader'], usdz: ['USDLoader'], wrl: ['VRMLLoader'] };
-const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp|blocks\.csv|map\.csv)$/;   // formats that can also be read as text
+const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp|blocks)$/;   // formats that can also be read as text
 // The ways to look at a model, in the order of the status bar. Which are on offer depends on
 // what the file holds: "textured" needs materials, "lit" lights of the file's own.
 const MODEL_MODES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
 // What a format lays down about its coordinates, where it does: which axis points up, whether
 // the axes are right- or left-handed, and the unit of length. (Formats that leave it to the
 // file, or say nothing, are dealt with in modelConvention.)
-const MODEL_CONVENTIONS = { 'blocks.csv': ['Y', 'right', 'm'], 'map.csv': ['Y', 'right', 'm'], gltf: ['Y', 'right', 'm'], glb: ['Y', 'right', 'm'], x3d: ['Y', 'right', 'm'], wrl: ['Y', 'right', 'm'], x: ['Y', 'left', ''],
+const MODEL_CONVENTIONS = { blocks: ['Y', 'right', 'm'], gltf: ['Y', 'right', 'm'], glb: ['Y', 'right', 'm'], x3d: ['Y', 'right', 'm'], wrl: ['Y', 'right', 'm'], x: ['Y', 'left', ''],
     '3mf': ['Z', 'right', 'mm'], step: ['Z', 'right', 'mm'], stp: ['Z', 'right', 'mm'] };
 const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.3048, 'ft'], [1000, 'km']];
 const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
@@ -1093,21 +1092,29 @@ async function loadModel(path, ext, stamp, current = () => true) {
         if (hasMaterials) Object.assign(material, { vertexColors: true, color: new THREE.Color(0xffffff) });
         object = geometry.index || ext === 'stl' ? new THREE.Mesh(geometry, material) :
             new THREE.Points(geometry, new THREE.PointsMaterial({ size: 1, sizeAttenuation: false, vertexColors: hasMaterials, color: 0xb4b8c0 }));
-    } else if (ext === 'blocks.csv' || ext === 'map.csv') {
+    } else if (ext === 'blocks') {
         await loadScript('blocks-format.js');
-        const kind = ext === 'map.csv' ? 'map' : 'assets', directory = path.slice(0, path.lastIndexOf('\\') + 1);
-        if (blockPick.path !== path) blockPick = { path, index: kind === 'map' ? 0 : -1 };
-        // A map takes the models it places from the asset files in its own folder, and its
-        // prefabs from model files named relative to that folder.
-        const readAssets = async () => {
-            const listing = await fetch('/list/' + fileUrl(directory).slice('/file/'.length) + '?' + stamp).then(response => response.ok ? response.json() : { entries: [] }).catch(() => ({ entries: [] }));
-            const names = listing.entries.map(entry => entry.name).filter(name => /\.blocks\.csv$/i.test(name)).sort();
-            return Promise.all(names.map(async name => ({ name, text: decode(await (await fetch(fileUrl(directory + name) + '?' + stamp, { cache: 'no-store' })).arrayBuffer()).text })));
-        };
-        const loadPrefab = async relative => {
+        const split = path.lastIndexOf('\\') + 1, directory = path.slice(0, split), name = path.slice(split);
+        if (blockPick.path !== path) blockPick = { path, index: null };   // null: what suits the file
+        // Paths in the file are relative to its folder; the format reader hands them over with "/".
+        const beside = relative => {
             const parts = [];
             for (const part of (directory + relative.replace(/\//g, '\\')).split('\\')) part === '..' ? parts.pop() : part !== '.' && parts.push(part);
-            const file = parts.join('\\'), kindOfFile = extensionOf(file);
+            return parts.join('\\');
+        };
+        const readText = async file => {
+            const response = await fetch(fileUrl(file) + '?' + stamp, { cache: 'no-store' });
+            if (!response.ok) throw new Error('cannot be read');
+            return decode(await response.arrayBuffer()).text;
+        };
+        // The other block files of the folder: models a file places without including their file.
+        const readBeside = async () => {
+            const listing = await fetch('/list/' + fileUrl(directory).slice('/file/'.length) + '?' + stamp).then(response => response.ok ? response.json() : { entries: [] }).catch(() => ({ entries: [] }));
+            const names = listing.entries.map(entry => entry.name).filter(other => /\.blocks$/i.test(other) && other.toLowerCase() !== name.toLowerCase()).sort();
+            return (await Promise.all(names.map(other => readText(directory + other).then(content => ({ name: other, text: content }), () => null)))).filter(Boolean);
+        };
+        const loadMesh = async relative => {
+            const file = beside(relative), kindOfFile = extensionOf(file);
             if (!MODEL_LOADERS[kindOfFile] && !/^(x3d|x|step|stp)$/.test(kindOfFile)) throw new Error('not a model format that can be read');
             const loaded = await loadModel(file, kindOfFile, stamp, current);
             // The format is in meters: a model that states another unit is brought to it.
@@ -1115,8 +1122,9 @@ async function loadModel(path, ext, stamp, current = () => true) {
             if (meters && meters !== 1) { const scaled = new THREE.Group(); scaled.add(loaded.object); scaled.scale.setScalar(meters); return scaled; }
             return loaded.object;
         };
-        blocks = await tcvBlocks.build(THREE, { kind, text, pick: blockPick.index, readAssets, loadPrefab });
+        blocks = await tcvBlocks.build(THREE, { name, text, pick: blockPick.index, readFile: relative => readText(beside(relative)), readBeside, loadMesh });
         wanted();
+        if (blockPick.path === path) blockPick.index = blocks.pick;
         object = blocks.object;
     } else if (ext === 'x3d' || ext === 'x') {
         await loadScript('model-formats.js');
@@ -1430,7 +1438,7 @@ async function showModel() {
             draw();
             return true;
         },
-        items: blocks ? blocks.items : [], allItems: ext === 'blocks.csv',
+        items: blocks ? blocks.items : [], allItems: ext === 'blocks',
         wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.55 }),   // a pixel wide is as thin as lines get; fainter, they look finer
         solid: Object.assign(modelSolid(THREE), { side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
         modes: counts.surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(counts.lights ? ['lit'] : [])] : [],
@@ -2464,7 +2472,7 @@ $('st-fly').addEventListener('click', () => {
     store.set('model.fly', model.flying() ? '1' : '0');
     updateStatus();
 });
-// The next model of a block asset file (after the last: all of them), or the next map of a map file.
+// The next model of a block file (after the last: all of them side by side).
 $('st-item').addEventListener('click', () => {
     if (!model || !model.items.length) return;
     const next = blockPick.index + 1;

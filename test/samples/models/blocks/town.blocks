@@ -1,0 +1,29 @@
+# Scenes that place the models of props.blocks, a mesh file and each other.
+k blocks 1
+k title Town
+i props.blocks
+c paving #b9b3a6
+
+m Marker "meshes/way marker.obj"
+
+m Lamp_Row
+p Lamp_Post   -8 0 0
+p Lamp_Post   -4 0 0
+p Lamp_Post    0 0 0
+p Lamp_Post    4 0 0
+p Lamp_Post    8 0 0
+
+m Town_Square
+k author sample
+b ground paving   0 -0.05 0   24 0.1 24
+p House         0 0 -6
+p House        -7 0 -2   90
+p House         7 0 -2   -90
+p Cart          2.5 0 1   0 35 0
+p Cart         -3 0 2     180
+p Lamp_Row      0 0 9
+p Lamp_Row     -10 0 0   90 0.75
+p Ramp          0 0 6
+p Roof_Corner  -5 0 6   0 45 0   1.5
+p Marker        0 0 0
+p Marker        5 0 5   0 45 0   2

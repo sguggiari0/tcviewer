@@ -1015,7 +1015,7 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direc
     if (target.route != L"app" && target.route != L"file" && !target.path.empty()) {
         const bool below = target.route == L"totals" && !v.file.empty() && v.file.back() == L'\\' && target.path.size() > v.file.size() &&
                            _wcsnicmp(target.path.c_str(), v.file.c_str(), v.file.size()) == 0;
-        // ... and the list of the folder it is in (a map is made of the files beside it).
+        // ... and the list of the folder it is in (a block file may place models of the files beside it).
         const size_t folder = v.file.find_last_of(L'\\');
         const bool beside = target.route == L"list" && folder != std::wstring::npos && folder + 1 < v.file.size() && target.path.size() == folder + 1 &&
                             _wcsnicmp(target.path.c_str(), v.file.c_str(), folder + 1) == 0;
@@ -1677,15 +1677,8 @@ Thumbs& T() {
 }
 const UINT WM_THUMB_WAKE = WM_APP + 2;
 
-// Whether a file name ends in this (a double extension such as ".blocks.csv").
-bool EndsWith(const wchar_t* path, const wchar_t* ending) {
-    const size_t length = wcslen(path), tail = wcslen(ending);
-    return length >= tail && _wcsicmp(path + length - tail, ending) == 0;
-}
-
 bool IsModel(const wchar_t* path) {
-    if (EndsWith(path, L".blocks.csv") || EndsWith(path, L".map.csv")) return true;   // block assets and maps
-    return HasExtension(path, {L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf", L".usd", L".usda", L".usdc", L".usdz",
+    return HasExtension(path, {L".blocks", L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf", L".usd", L".usda", L".usdc", L".usdz",
                                L".x3d", L".x", L".wrl", L".step", L".stp"});
 }
 

@@ -49,7 +49,7 @@ versions gave it.
 | Spreadsheets (`xlsx`, `ods`) | Sortable table per sheet |
 | Fonts (`ttf`, `otf`, `woff`, `woff2`) | Specimen set in the font, with its names and every character |
 | 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`, `usd*`, `x3d`, `x`, `wrl`, `step`) | The model, to turn, move and zoom; wireframe, plain, textured or lit; skeleton and animation |
-| Block assets and maps (`.blocks.csv`, `.map.csv`) | The models and maps as 3D scenes; or raw |
+| Block assets (`.blocks`) | The models and scenes as 3D views; or raw |
 | Material libraries (`mtl`) | Each material as a sphere, with its colours and textures; or raw |
 | Programs (`exe`, `dll`, `sys`, Total Commander plugins, …) | Icon, description, version, company, and what the file is |
 | Archives (`zip`, `7z`, `rar`, `tar`, `gz`, `cab`, `iso`, …) | What is in them: totals, and the list of entries |
@@ -167,16 +167,17 @@ reader for them runs in a browser. Export them to one of the formats above.
 A material library (the `.mtl` file next to an `.obj`) is shown material by material: a sphere
 made of it, and what the file says about it (colours, shininess, opacity, textures).
 
-**Block assets and maps.** Two plain-text formats of our own are shown as 3D scenes too:
-`.blocks.csv` (models built from boxes, cylinders, spheres and wedges) and `.map.csv` (maps
-that place such models and external model files). An asset file shows all its models side by
-side; a button in the status bar steps through them one at a time, and through the maps of a
-map file. A map takes the models it places from the `.blocks.csv` files in its own folder,
-and its prefabs from the model files it names. What a file gets wrong (an unknown colour, a
-line with the wrong number of fields, a prefab that cannot be found) is listed over the corner
-of the view, with line numbers, and the rest is shown all the same. The format is read in one
-file, `app/blocks-format.js`, which follows its specification section by section: the lines,
-the two file types, and the solids are each in one place.
+**Block assets.** A plain-text format of our own, `.blocks`, is shown as a 3D scene too. Such
+a file holds models built from boxes, cylinders, spheres and wedges, models taken from mesh
+files, and models that place other models (scenes, maps). A file with a scene opens on it; a
+file of plain models shows them all side by side. A button in the status bar steps through
+the models one at a time. A placed model is looked for in the file itself, then in the files
+it includes, then in the other `.blocks` files of its folder. What a file gets wrong (an
+unknown keyword or colour, a line with the wrong number of numbers, a model that cannot be
+found, a placement cycle) is listed over the corner of the view, with line numbers, and the
+rest is shown all the same; a model that cannot be had is drawn as a magenta box. The format
+is read in one file, `app/blocks-format.js`, which follows its specification section by
+section: the tokens, the keywords (one entry each), and the solids are each in one place.
 
 **Thumbnails.** In Total Commander's thumbnail view, 3D models (and Photoshop files) get a
 picture of their own: the model on a clear ground, from the direction of the first view, with
@@ -278,7 +279,7 @@ rest, mostly with existing libraries:
 
 Own code on the web side: `app/app.js` (the views and their glue), `app/app.css`,
 `app/office.js` (readers for OpenDocument Text, PowerPoint and RTF), `app/model-formats.js`
-(readers for X3D and DirectX models), `app/blocks-format.js` (the block asset and map formats),
+(readers for X3D and DirectX models), `app/blocks-format.js` (the block asset format),
 `app/step-worker.js`, and `app/mode-luau.js`, a Lua/Luau
 grammar for Ace. The licences of the libraries are next to them in `app/vendor/`.
 
