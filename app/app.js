@@ -19,7 +19,7 @@ window.addEventListener('error', e => post(`log:error: ${e.message} (${e.filenam
 window.addEventListener('unhandledrejection', e => post(`log:error: ${e.reason && e.reason.stack || e.reason}`));
 
 // Kinds of file that have a formatted view next to the raw text, and the name of that view.
-const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview', model: 'Model' };
+const FORMATTED = { markdown: 'Preview', table: 'Table', json: 'Formatted', image: 'Image', html: 'Preview', rtf: 'Preview', model: 'Model', material: 'Materials' };
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
@@ -31,6 +31,7 @@ const kindOf = ext =>
     /^(xlsx|xlsm|ods)$/.test(ext) ? 'sheets' :
     /^(ttf|otf|woff2?)$/.test(ext) ? 'font' :
     /^(avi|wmv|mpe?g)$/.test(ext) ? 'still' :
+    ext === 'mtl' ? 'material' :
     /^(obj|stl|ply|gltf|glb|fbx|dae|3mf|3ds|usd[acz]?|x3d|x|wrl|step|stp)$/.test(ext) ? 'model' :
     /^(exe|dll|sys|ocx|cpl|scr|drv|efi|mui|ax|pyd|node|com|w[lcfd]x(64)?)$/.test(ext) ? 'program' :
     /^(zip|cbz|jar|apk|epub|whl|nupkg|vsix|xpi|war|aar|kmz|ipa|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|zst|cab|iso|cbr|cb7|cpio|lzh)$/.test(ext) ? 'archive' :
@@ -64,7 +65,7 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | folder | media | document | office | font | model | program | archive | binary | message
+    pane: '',        // editor | preview | table | image | folder | media | document | office | font | model | program | archive | binary | material | message
     sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
     sheet: 0,
     autoplay: false,
@@ -73,7 +74,8 @@ const state = {
     showGuides: true,   // the grid and the axes of the 3D view
     binaryAll: false,   // the dump of a binary file goes over all of it, not just its first 16 KB
     image: null,     // the picture in the image pane: { width, height, transparent }
-    zoom: 1, fit: false, checker: true, shownZoom: 1,
+    zoom: 1, checker: true, shownZoom: 1,
+    scale: 'zoom',   // how an image is sized: zoom (by state.zoom) | fit (shrunk to the view if larger) | fill (as large as the view lets it be)
     info: '',
 };
 let hostWrap = false;    // word wrap as last set in Total Commander
@@ -222,10 +224,16 @@ function applyFont() {
     document.documentElement.style.setProperty('--font-px', fontPx() + 'px');
     document.documentElement.style.setProperty('--mono', family);
     // The table's column widths depend on the font: it is laid out again (a spreadsheet stays on its sheet).
-    if (table && state.loadedId) state.sheets ? showSheet().then(updateStatus) : render();
+    clearTimeout(applyFont.timer);
+    applyFont.timer = setTimeout(() => {
+        if (table && state.loadedId) state.sheets ? showSheet().then(updateStatus) : render();
+        else if (hex && state.pane === 'binary') render();   // its rows are measured in that font
+    }, 150);
 }
 
+const FONT_PANES = ['editor', 'preview', 'table', 'binary'];   // the views set in the configured font
 function zoom(step) {
+    if (!FONT_PANES.includes(state.pane)) return;
     store.set('fontPx', step ? Math.max(6, Math.min(48, Math.round(fontPx()) + step)) : null);
     applyFont();
 }
@@ -316,6 +324,15 @@ $('preview').addEventListener('click', e => {
 
 // --- CSV ---------------------------------------------------------------------
 
+// Gives the focus to what scrolls in a table once it is there, so that the keys scroll it
+// without a click first.
+function focusGrid(grid, pane) {
+    grid.on('tableBuilt', () => {
+        const holder = state.pane === pane && grid.element.querySelector('.tabulator-tableholder');
+        if (holder) holder.focus({ preventScroll: true });
+    });
+}
+
 const escapeHtml = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function closeTable() {
@@ -379,6 +396,7 @@ async function showGrid(rows) {
         placeholder: 'No rows',
     });
     table.on('scrollVertical', () => reportPercent());
+    focusGrid(table, 'table');
 }
 
 // --- images ------------------------------------------------------------------
@@ -434,7 +452,9 @@ async function showImage() {
         await loadScript('vendor/ag-psd/bundle.js');
         const response = await fetch('/file/' + local, { cache: 'no-store' });
         if (!response.ok) throw new Error('cannot read the file');
-        const psd = agPsd.readPsd(await response.arrayBuffer(), { skipLayerImageData: true, skipThumbnail: true });
+        const data = await response.arrayBuffer();
+        if (turn !== renders) return;
+        const psd = agPsd.readPsd(data, { skipLayerImageData: true, skipThumbnail: true });
         if (!psd.canvas) throw new Error('the file contains no flattened image');
         picture = psd.canvas;
         [width, height] = [picture.width, picture.height];
@@ -457,8 +477,10 @@ async function showImage() {
     setPicture(picture);
     state.image = { width, height, transparent: hasTransparency(picture, width, height) };
     state.info = [`${width} × ${height} px`, ...details].filter(Boolean).join(', ');
-    state.zoom = 1;
-    state.fit = store.get('image.fit') === '1';
+    // How the last image was sized holds for this one too (also after Quick View was closed and
+    // opened again): the zoom chosen, or fitting, or filling the view.
+    state.zoom = Number(store.get('image.zoom')) || 1;
+    state.scale = store.get('image.scale') || (store.get('image.fit') === '1' || hostFit ? 'fit' : 'zoom');
     state.checker = store.get('image.checker') !== '0';
     layoutImage();
     $('image').scrollTo(0, 0);
@@ -470,7 +492,8 @@ function layoutImage() {
     const picture = $('picture'), box = $('image'), dpr = window.devicePixelRatio || 1;
     if (!state.image) return;
     const { width, height } = state.image;
-    const zoom = state.fit ? Math.min(1, box.offsetWidth * dpr / width, box.offsetHeight * dpr / height) : state.zoom;
+    const room = Math.min(box.offsetWidth * dpr / width, box.offsetHeight * dpr / height);   // the zoom at which it just fits
+    const zoom = state.scale === 'fit' ? Math.min(1, room) : state.scale === 'fill' ? room : state.zoom;
     state.shownZoom = zoom;
     picture.style.width = Math.max(1, Math.floor(width * zoom)) / dpr + 'px';
     picture.style.height = Math.max(1, Math.floor(height * zoom)) / dpr + 'px';
@@ -491,19 +514,26 @@ function zoomImage(step, x, y) {
     const view = box.getBoundingClientRect(), before = picture.getBoundingClientRect();
     if (x == null) [x, y] = [view.left + box.clientWidth / 2, view.top + box.clientHeight / 2];
     const fx = (x - before.left) / before.width, fy = (y - before.top) / before.height;
-    state.fit = false;
+    state.scale = 'zoom';
     state.zoom = next;
+    store.set('image.scale', 'zoom');
+    store.set('image.zoom', String(next));
     layoutImage();
     const after = picture.getBoundingClientRect();
     box.scrollBy(after.left + fx * after.width - x, after.top + fy * after.height - y);
 }
 
-function setFit(fit) {
-    state.fit = fit;
-    store.set('image.fit', fit ? '1' : '0');
-    if (!fit) state.zoom = 1;
+// scale: 'fit' (shrink a larger picture to the view), 'fill' (make it as large as the view, also
+// a smaller one) or 'zoom' (back to 100 %).
+function setScale(scale) {
+    state.scale = scale;
+    store.set('image.scale', scale);
+    if (scale === 'zoom') {
+        state.zoom = 1;
+        store.set('image.zoom', '1');
+    }
     layoutImage();
-    if (!fit) $('image').scrollTo(0, 0);
+    if (scale === 'zoom') $('image').scrollTo(0, 0);
 }
 
 function setChecker(checker) {
@@ -532,6 +562,7 @@ function setChecker(checker) {
 // --- folders -----------------------------------------------------------------
 
 const ATTRIBUTES = [[0x1, 'read-only'], [0x2, 'hidden'], [0x4, 'system'], [0x400, 'link'], [0x800, 'compressed'], [0x4000, 'encrypted']];
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });   // names as the file panel orders them
 // Dates as Windows is set up to write them (the plugin passes its short date and time patterns),
 // i.e. as Total Commander's file panels show them.
 function formatDate(ms) {
@@ -612,7 +643,7 @@ async function showFolder() {
                     return span;
                 },
                 sorter: (a, b, aRow, bRow, column, dir) => aRow.getData().dir !== bRow.getData().dir ?
-                    (aRow.getData().dir ? -1 : 1) * (dir === 'asc' ? 1 : -1) : a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+                    (aRow.getData().dir ? -1 : 1) * (dir === 'asc' ? 1 : -1) : byName.compare(a, b),
             },
             {   // to sort by; the name keeps its extension
                 title: 'Ext', field: 'ext', width: 70, sorter: 'string', sorterParams: { alignEmptyValues: 'bottom' },
@@ -636,6 +667,7 @@ async function showFolder() {
     summarize();
     const built = folderTable;
     await new Promise(resolve => built.on('tableBuilt', resolve));   // it cannot be updated or sorted before
+    if (state.pane === 'folder' && folderTable === built) $('folder').querySelector('.tabulator-tableholder')?.focus({ preventScroll: true });
     if (turn !== renders || folderTable !== built) return;
 
     // Count the subfolders, four at a time; when all are known, the largest entries come first.
@@ -660,7 +692,8 @@ async function showFolder() {
     };
     Promise.all([count(), count(), count(), count()]).then(() => {
         if (turn !== renders || !folderTable) return;
-        folderTable.setSort('bytes', 'desc');
+        const order = folderTable.getSorters();
+        if (order.length === 1 && order[0].field === 'name' && order[0].dir === 'asc') folderTable.setSort('bytes', 'desc');
         folderTable.redraw(true);   // the bars are relative to the largest entry, which is known now
     });
 }
@@ -721,6 +754,8 @@ async function mediaDetails() {
 // Fills in what is shown around the player: the title and the main tags, the remaining tags
 // as a list, the cover stored in an audio file, and the technical details in the status bar.
 function describeMedia(details, video, measured) {
+    $('md-cover').hidden = true;
+    $('md-cover').removeAttribute('src');
     const turn = renders, number = name => Number(details[name]) || 0, text = name => (details[name] || '').trim();
     const duration = measured.duration || number('System.Media.Duration') / 1e7;
     const width = measured.width || number('System.Video.FrameWidth'), height = measured.height || number('System.Video.FrameHeight');
@@ -1016,6 +1051,11 @@ async function loadModel(path, ext, stamp, current = () => true) {
     const addon = async name => import(`./vendor/three/jsm/${name}.js`);
     const url = fileUrl(path) + '?' + stamp, folder = url.slice(0, url.lastIndexOf('/') + 1);
     const manager = new THREE.LoadingManager();
+    // How many of the files the model refers to are still on their way (or have failed to come).
+    let pending = 0;
+    const itemStart = manager.itemStart, itemEnd = manager.itemEnd;
+    manager.itemStart = url => { pending++; itemStart(url); };
+    manager.itemEnd = url => { pending--; itemEnd(url); };
     const load = (loader, from = url) => new Promise((resolve, reject) => loader.load(from, resolve, undefined, e => reject(e instanceof Error ? e : new Error('cannot read the model'))));
     const loader = async (which = MODEL_LOADERS[ext]) => new ((await addon('loaders/' + which[0]))[which[1] || which[0]])(manager);
     const bytesOf = async () => {
@@ -1081,10 +1121,15 @@ async function loadModel(path, ext, stamp, current = () => true) {
         counts.surfaces++;
         counts.triangles += (node.geometry.index ? node.geometry.index.count : node.geometry.attributes.position.count) / 3;
         if (!node.material) node.material = plain();
+        // What is see-through must not hide what lies behind it: it is drawn after the rest, from
+        // the back to the front, and leaves no trace in the depth buffer.
+        for (const material of [].concat(node.material)) {
+            if (material.transparent || material.opacity < 1 || material.alphaMap || material.transmission > 0) Object.assign(material, { transparent: true, depthWrite: false });
+        }
         node.userData.material = node.material;   // its own, for the modes that show it
     });
     if (!counts.meshes || box.isEmpty()) throw new Error('the model contains nothing to show');
-    return { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box };
+    return { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, settled: () => pending <= 0 };
 }
 
 // Where the camera stands for the first view: to the front right, a little above, as far away
@@ -1098,27 +1143,45 @@ function frameModel(THREE, camera, center, radius) {
 
 const modelSolid = THREE => new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.65, metalness: 0 });
 
-// A small picture of a model for Total Commander's thumbnail view: the model alone, in
-// plain grey, from the direction of the first view. Resolves to a PNG as a data: URL.
+// A small picture of a model for Total Commander's thumbnail view: the model alone, from the
+// direction of the first view, with its materials and textures if it has any and in plain grey
+// if not. Resolves to a PNG as a data: URL.
 async function modelThumbnail(path, ext, width, height) {
-    const { THREE, object, box } = await loadModel(path, ext, 'thumb' + Date.now());
+    const { THREE, addon, object, box, hasMaterials, settled } = await loadModel(path, ext, 'thumb' + Date.now());
     const center = box.getCenter(new THREE.Vector3()), radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-6);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });   // nothing behind the model
     try {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, width / height, radius / 100, radius * 100), solid = modelSolid(THREE);
         solid.side = THREE.DoubleSide;
-        object.traverse(node => { if (node.isMesh) node.material = solid; if (node.isLight) node.visible = false; });
-        const lamp = new THREE.DirectionalLight(0xffffff, 2.6);
+        object.traverse(node => {
+            if (node.isLight) node.visible = false;
+            if (!node.isMesh) return;
+            if (!hasMaterials) node.material = solid;
+        });
+        // Textures arrive after the model: they are given a moment (a second and a half at most).
+        for (const until = Date.now() + 1500; hasMaterials && Date.now() < until && !settled();) await new Promise(resolve => setTimeout(resolve, 30));
+        if (hasMaterials) {   // lit as in the Textured view: from beside the camera, and softly from all around
+            const { RoomEnvironment } = await addon('environments/RoomEnvironment'), room = new THREE.PMREMGenerator(renderer);
+            scene.environment = room.fromScene(new RoomEnvironment(), 0.04).texture;
+            room.dispose();
+        }
+        const lamp = new THREE.DirectionalLight(0xffffff, hasMaterials ? 1.6 : 2.6);
         lamp.position.set(0.25, 0.35, 1);
         camera.add(lamp);
-        scene.add(object, camera, new THREE.AmbientLight(0xffffff, 0.5));
+        scene.add(object, camera, new THREE.AmbientLight(0xffffff, hasMaterials ? 0.1 : 0.5));
         frameModel(THREE, camera, center, radius * 0.74);   // a sphere is a generous measure: closer fills the picture better
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
         renderer.render(scene, camera);
         return renderer.domElement.toDataURL('image/png');
     } finally {
-        object.traverse(node => { if (node.geometry) node.geometry.dispose(); });
+        object.traverse(node => {
+            if (node.geometry) node.geometry.dispose();
+            for (const material of [].concat(node.userData.material || [])) {
+                for (const value of Object.values(material)) if (value && value.isTexture) value.dispose();
+                if (material.dispose) material.dispose();
+            }
+        });
         renderer.dispose();
         renderer.forceContextLoss();
     }
@@ -1229,12 +1292,14 @@ async function showModel() {
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
         if (!moved) {   // until the model has been turned by hand, keep all of it in view
+            controls.target.copy(center);
             frameModel(THREE, camera, center, radius);
             controls.update();
             controls.saveState();   // what Home goes back to
             // A view chosen by hand on the model before: the very same here. Only for a model of
             // another order of size (the same scene in centimetres, say) it is scaled to fit.
-            if (modelView) {
+            const far = modelView && new THREE.Vector3().fromArray(modelView.target).multiplyScalar(radius / modelView.radius > 0.5 && radius / modelView.radius < 2 ? 1 : radius / modelView.radius).distanceTo(center) > radius * 8;
+            if (modelView && !far) {   // (a model that lies elsewhere altogether gets its own first view)
                 const ratio = radius / modelView.radius, scale = ratio > 0.5 && ratio < 2 ? 1 : ratio;
                 controls.target.fromArray(modelView.target).multiplyScalar(scale);
                 camera.position.fromArray(modelView.position).multiplyScalar(scale);
@@ -1250,7 +1315,18 @@ async function showModel() {
     controls.addEventListener('start', () => { moved = true; });
     // The view as it was left, for the next model (see closeModel).
     const view = () => moved ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
-    manager.onLoad = draw;
+    // A texture with see-through parts makes its material see-through, which shows only once
+    // the picture is there.
+    manager.onLoad = () => {
+        object.traverse(node => {
+            for (const material of [].concat(node.userData.material || [])) {
+                const picture = material.map && material.map.image;
+                if (material.transparent || !picture || !picture.width || !hasTransparency(picture, picture.width, picture.height)) continue;
+                Object.assign(material, { transparent: true, depthWrite: false, alphaTest: 0.01, needsUpdate: true });
+            }
+        });
+        draw();
+    };
     for (const delay of [200, 800, 2500]) setTimeout(draw, delay);   // textures decoded after the model was handed over
     // The skeleton, as lines from joint to joint (drawn over everything).
     const skeleton = counts.bones ? new THREE.SkeletonHelper(object) : null;
@@ -1259,7 +1335,7 @@ async function showModel() {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
         skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, guides: [grid, origin], view,
         home: () => { moved = false; modelView = null; fit(); },
-        wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true }),
+        wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.55 }),   // a pixel wide is as thin as lines get; fainter, they look finer
         solid: Object.assign(modelSolid(THREE), { side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
         modes: counts.surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(counts.lights ? ['lit'] : [])] : [],
     };
@@ -1335,6 +1411,99 @@ function setModelPlaying(playing) {
     model.playing = playing;
     model.draw();
     updateStatus();
+}
+
+// --- material libraries (.mtl) ----------------------------------------------------
+
+let materialView = null;   // what draws the samples of the library on screen: { renderer, materials }
+
+function closeMaterial() {
+    const closing = materialView;
+    materialView = null;
+    $('material').replaceChildren();
+    if (!closing) return;
+    for (const material of closing.materials) {
+        for (const value of Object.values(material)) if (value && value.isTexture) value.dispose();
+        material.dispose();
+    }
+    closing.geometry.dispose();
+    if (closing.environment) closing.environment.dispose();
+    closing.renderer.dispose();
+    closing.renderer.forceContextLoss();
+}
+
+// The materials of a Wavefront material library (the .mtl file next to an .obj), each as a
+// sphere made of it, with what the file says about it: colours, shininess, opacity, textures.
+// The textures are taken from where the file names them, relative to its folder.
+async function showMaterial() {
+    const turn = renders;
+    await loadText();
+    const THREE = await import('./vendor/three/three.module.js');
+    const [{ MTLLoader }, { RoomEnvironment }] = await Promise.all([import('./vendor/three/jsm/loaders/MTLLoader.js'), import('./vendor/three/jsm/environments/RoomEnvironment.js')]);
+    if (turn !== renders) return;
+    const url = fileUrl(state.path), folder = url.slice(0, url.lastIndexOf('/') + 1);
+    const manager = new THREE.LoadingManager();
+    const library = new MTLLoader(manager).parse(state.text, folder);
+    const names = Object.keys(library.materialsInfo);
+    if (!names.length) throw new Error('the file defines no materials');
+    library.preload();
+
+    const SIZE = 132, dpr = window.devicePixelRatio || 1;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(SIZE, SIZE, false);
+    const room = new THREE.PMREMGenerator(renderer), environment = room.fromScene(new RoomEnvironment(), 0.04).texture;
+    room.dispose();
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20), geometry = new THREE.SphereGeometry(1, 64, 40);
+    const sphere = new THREE.Mesh(geometry), lamp = new THREE.DirectionalLight(0xffffff, 1.6);
+    lamp.position.set(0.5, 0.7, 1);
+    camera.position.set(0, 0, 4.1);
+    camera.add(lamp);
+    scene.add(sphere, camera);
+    scene.environment = environment;
+
+    const make = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text ?? '' });
+    const colour = rgb => Array.isArray(rgb) && rgb.length >= 3 ? '#' + rgb.slice(0, 3).map(c => Math.round(Math.max(0, Math.min(1, c)) * 255).toString(16).padStart(2, '0')).join('') : '';
+    const LABELS = [['kd', 'Diffuse'], ['ka', 'Ambient'], ['ks', 'Specular'], ['ke', 'Emissive']];
+    const MAPS = [['map_kd', 'Diffuse map'], ['map_ks', 'Specular map'], ['map_ke', 'Emissive map'], ['map_bump', 'Bump map'], ['bump', 'Bump map'], ['norm', 'Normal map'], ['map_d', 'Opacity map']];
+    const cards = names.map(name => {
+        const info = library.materialsInfo[name], card = make('div', 'mt-card'), canvas = Object.assign(make('canvas', ''), { width: SIZE * dpr, height: SIZE * dpr });
+        const facts = make('dl', 'mt-facts');
+        for (const [key, label] of LABELS) {
+            const hex = colour(info[key]);
+            if (!hex) continue;
+            const value = make('dd', '', hex);
+            value.prepend(Object.assign(make('span', 'mt-swatch'), { style: `background:${hex}` }));
+            facts.append(make('dt', '', label), value);
+        }
+        const opacity = info.d != null ? Number(info.d) : info.tr != null ? 1 - Number(info.tr) : null;
+        for (const [label, value] of [['Shininess', info.ns], ['Opacity', opacity != null && opacity < 1 ? Math.round(opacity * 100) + ' %' : ''], ['Refraction', info.ni], ['Illumination', info.illum],
+            ...MAPS.map(([key, label]) => [label, info[key]])])
+            if (value != null && value !== '') facts.append(make('dt', '', label), make('dd', '', String(value)));
+        const text = make('div', '');
+        text.append(make('div', 'mt-name', name), facts);
+        card.append(canvas, text);
+        return { name, card, context: canvas.getContext('2d') };
+    });
+    closeMaterial();
+    $('material').replaceChildren(...cards.map(item => item.card));
+    state.info = plural(names.length, 'material');
+    show('material');
+    $('material').scrollTop = 0;
+    const view = materialView = { renderer, geometry, environment, materials: names.map(name => library.materials[name]).filter(Boolean) };
+    // One renderer draws every sphere in turn; each picture is copied to its card.
+    const paint = () => {
+        if (materialView !== view) return;
+        for (const item of cards) {
+            sphere.material = library.materials[item.name] || new THREE.MeshStandardMaterial({ color: 0x808080 });
+            renderer.render(scene, camera);
+            item.context.clearRect(0, 0, SIZE * dpr, SIZE * dpr);
+            item.context.drawImage(renderer.domElement, 0, 0);
+        }
+    };
+    paint();
+    manager.onLoad = paint;   // when the textures are there
+    for (const delay of [300, 1200]) setTimeout(paint, delay);
 }
 
 // --- programs (exe, dll, ...) ---------------------------------------------------
@@ -1466,7 +1635,7 @@ async function showArchive() {
                     span.textContent = row.name + (row.encrypted ? '  (encrypted)' : '');
                     return span;
                 },
-                sorter: (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }),
+                sorter: (a, b) => byName.compare(a, b),
             },
             { title: 'Ext', field: 'ext', width: 56, sorter: 'string', sorterParams: { alignEmptyValues: 'bottom' } },
             { title: 'Size', field: 'size', width: 84, ...number, formatter: cell => cell.getValue() == null ? '' : formatSize(cell.getValue()) },
@@ -1480,6 +1649,7 @@ async function showArchive() {
     });
     const built = archiveTable;
     built.on('tableBuilt', () => { if (archiveTable === built) built.redraw(true); });   // now that the summary above it has its height
+    focusGrid(built, 'archive');
     state.info = `${plural(files.length, 'file')}, ${plural(folders.size, 'folder')}, ${formatSize(total)} unpacked`;
 }
 
@@ -1531,11 +1701,14 @@ function closeBinary() {
 function drawHex() {
     const box = $('binary'), view = box.querySelector('.bn-view'), rowsEl = box.querySelector('.bn-hex');
     if (!hex || !view) return;
-    const scrolled = Math.max(0, Math.min(hex.height, box.scrollTop - view.offsetTop));
-    const scaled = hex.height < hex.rows * hex.rowHeight;
-    const first = Math.min(Math.max(0, hex.rows - 1), Math.floor(scrolled / hex.height * hex.rows));
-    const count = Math.min(hex.rows - first, Math.ceil(box.clientHeight / hex.rowHeight) + 2);
-    rowsEl.style.top = (scaled ? Math.min(scrolled, hex.height - hex.rowHeight) : first * hex.rowHeight) + 'px';
+    // Rows that fit in view, and how far the dump can be scrolled. A dump too tall to be laid out
+    // row by row (see HEX_MAX_HEIGHT) is "scaled": its scroll range stands for all its rows.
+    const visible = Math.max(1, Math.floor(box.clientHeight / hex.rowHeight)), span = Math.max(1, hex.height - box.clientHeight);
+    const into = Math.max(0, box.scrollTop - view.offsetTop), scaled = hex.height < hex.rows * hex.rowHeight;
+    const first = scaled ? Math.round(Math.min(1, into / span) * Math.max(0, hex.rows - visible)) : Math.min(Math.max(0, hex.rows - 1), Math.floor(into / hex.rowHeight));
+    const count = Math.min(hex.rows - first, visible + 2);
+    rowsEl.style.top = (scaled ? Math.max(0, Math.min(into, hex.height - count * hex.rowHeight)) : first * hex.rowHeight) + 'px';
+    Object.assign(hex, { first, visible });
     const two = n => n.toString(16).padStart(2, '0'), lines = [];
     const marked = at => hex.mark && at >= hex.mark.offset && at < hex.mark.offset + hex.mark.length;
     for (let row = first; row < first + count; row++) {
@@ -1556,7 +1729,8 @@ function drawHex() {
         }
         lines.push(`${at.toString(16).padStart(8, '0')}  ${left}  ${text}`);
     }
-    rowsEl.innerHTML = lines.join('\n');   // hexadecimal digits and escaped characters only
+    const html = lines.join('\n');   // hexadecimal digits and escaped characters only
+    if (html !== hex.drawn) rowsEl.innerHTML = hex.drawn = html;   // untouched while nothing changes: a selection in it stays
 }
 
 async function fetchHex(index) {
@@ -1594,7 +1768,13 @@ async function showBinary() {
     const view = make('div', 'bn-view'), rowsEl = make('pre', 'bn-hex', '00000000');
     view.append(rowsEl);
     closeBinary();
-    $('binary').replaceChildren(make('div', 'bn-name', state.name), make('div', 'bn-path', state.path), facts,
+    // The file's icon (the one Explorer shows) beside its name; its place is kept while it loads.
+    const top = make('div', 'bn-head'), icon = new Image(), titles = make('div', '');
+    icon.alt = '';
+    icon.src = '/icon/' + local;
+    titles.append(make('div', 'bn-name', state.name), make('div', 'bn-path', state.path));
+    top.append(icon, titles);
+    $('binary').replaceChildren(top, facts,
         make('div', 'bn-heading', limit < state.size ? `The first ${formatSize(limit)} of the file` : 'The whole file'), view);
     state.binaryKind = kind;
     state.info = '';
@@ -1630,9 +1810,10 @@ async function findInBinary(text, { first = false, backwards = false, matchCase 
         const digits = text.replace(/0x/gi, '').replace(/[^0-9a-f]/gi, '');
         patterns.push({ bytes: Uint8Array.from(digits.match(/../g), pair => parseInt(pair, 16)), fold: false });
     }
+    const ticket = dump.search = (dump.search || 0) + 1;   // a search started later takes over: this one's answers are dropped
     const look = async from => {
         const found = await Promise.all(patterns.map(async pattern => {
-            const query = `&o=${from}&end=${dump.limit}&b=${toHex(pattern.bytes)}${pattern.fold ? '&i=1' : ''}${backwards ? '&back=1' : ''}`;
+            const query = `&s=${ticket}&o=${from}&end=${dump.limit}&b=${toHex(pattern.bytes)}${pattern.fold ? '&i=1' : ''}${backwards ? '&back=1' : ''}`;
             const result = await fetch('/find/' + dump.local + query).then(response => response.ok ? response.json() : null).catch(() => null);
             return result && result.offset >= 0 ? { offset: result.offset, length: pattern.bytes.length } : null;
         }));
@@ -1642,13 +1823,16 @@ async function findInBinary(text, { first = false, backwards = false, matchCase 
     const from = first || !dump.mark ? begin : backwards ? dump.mark.offset : dump.mark.offset + 1;
     let hit = await look(from), wrapped = false;
     if (!hit && from !== begin) { hit = await look(begin); wrapped = !!hit; }   // on from the other end
-    if (hex !== dump) return;
+    if (hex !== dump || dump.search !== ticket) return;
     flash(hit ? (wrapped ? (backwards ? 'Continued from the end' : 'Continued from the start') : '') : `Not found: ${text}`);
     if (!hit) return;
     dump.mark = hit;
     const box = $('binary'), view = box.querySelector('.bn-view');
-    const top = view.offsetTop + Math.floor(hit.offset / 16) / dump.rows * dump.height;
-    if (top < box.scrollTop || top > box.scrollTop + box.clientHeight - 3 * dump.rowHeight) box.scrollTop = Math.max(0, top - box.clientHeight / 3);
+    const row = Math.floor(hit.offset / 16);
+    if (row < dump.first || row > dump.first + dump.visible - 3) {   // not in view: a third down from the top
+        const wanted = Math.max(0, row - Math.floor(dump.visible / 3)), scaled = dump.height < dump.rows * dump.rowHeight;
+        box.scrollTop = view.offsetTop + (scaled ? wanted / Math.max(1, dump.rows - dump.visible) * Math.max(1, dump.height - box.clientHeight) : wanted * dump.rowHeight);
+    }
     drawHex();
 }
 
@@ -1944,7 +2128,8 @@ function formatJson(src) {
 
 function show(pane) {
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material', 'message']) $(id).hidden = id !== pane;
+    if (pane !== 'material') closeMaterial();
     if (pane !== 'binary') closeBinary();
     if (pane !== 'model') closeModel();
     if (pane !== 'archive') closeArchive();
@@ -1958,7 +2143,7 @@ function show(pane) {
     if (pane !== 'media') closeMedia();
     if (pane !== 'document') closeDocument();
     if (pane === 'editor') editor.focus();
-    if (['preview', 'image', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive', 'binary'].includes(pane)) $(pane).focus({ preventScroll: true });
+    if (['preview', 'image', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material'].includes(pane)) $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -2016,6 +2201,8 @@ async function render() {
             await showProgram();
         } else if (state.kind === 'archive') {
             await showArchive();
+        } else if (formatted && state.kind === 'material') {
+            await showMaterial();
         } else if (formatted && state.kind === 'model') {
             await showModel();
         } else if (state.kind === 'font') {
@@ -2034,14 +2221,14 @@ async function render() {
             else await showEditor(formatted ? formatJson(state.text) : state.text, mode);
         }
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
-        post('log:' + state.name + ': ' + (e && e.stack || e));
         if (turn !== renders) return;
+        post('log:' + state.name + ': ' + (e && e.stack || e));
         const text = hasRawView() || !(state.kind in FORMATTED || ['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive', 'binary'].includes(state.kind));
         await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
     }
-    if (turn === renders) updateStatus();
+    if (turn === renders) { updateStatus(); reportPercent(); }
 }
 
 async function load(msg) {
@@ -2099,8 +2286,9 @@ function updateStatus() {
     $('st-wrap').classList.toggle('on', state.wrap);
     $('st-checker').hidden = !(image && state.image.transparent);
     $('st-checker').classList.toggle('on', state.checker);
-    $('st-fit').hidden = $('st-zoom').hidden = !image;
-    $('st-fit').classList.toggle('on', state.fit);
+    $('st-fit').hidden = $('st-fill').hidden = $('st-zoom').hidden = !image;
+    $('st-fit').classList.toggle('on', state.scale === 'fit');
+    $('st-fill').classList.toggle('on', state.scale === 'fill');
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
     $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
@@ -2132,6 +2320,7 @@ function updateStatus() {
         state.pane === 'model' ? MODEL_FORMATS[state.ext] : state.pane === 'program' ? state.programKind :
         state.pane === 'archive' ? ARCHIVE_FORMATS[state.ext] || 'Archive' :
         state.pane === 'binary' ? state.binaryKind :
+        state.pane === 'material' ? 'Material library' :
         state.ext === 'luau' ? 'Luau' : LANGUAGE_NAMES[mode.name] || mode.caption;
 }
 
@@ -2156,11 +2345,14 @@ function setWrap(wrap) {
     updateStatus();
 }
 
+// A click on a button of the status bar does not take the focus from the view: its keys go on working.
+$('status').addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
 $('st-formatted').addEventListener('click', () => setRaw(false));
 $('st-raw').addEventListener('click', () => setRaw(true));
 $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
 $('st-checker').addEventListener('click', () => setChecker(!state.checker));
-$('st-fit').addEventListener('click', () => setFit(!state.fit));
+$('st-fit').addEventListener('click', () => setScale(state.scale === 'fit' ? 'zoom' : 'fit'));
+$('st-fill').addEventListener('click', () => setScale(state.scale === 'fill' ? 'zoom' : 'fill'));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 for (const button of $('st-model').children) button.addEventListener('click', () => setModelMode(button.dataset.mode));
 for (const button of $('st-binary').children) button.addEventListener('click', () => setBinaryAll(button.dataset.all === '1'));
@@ -2174,7 +2366,7 @@ $('st-zoom').addEventListener('click', () => zoomImage(0));
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => ['preview', 'image', 'office', 'font', 'media', 'program', 'binary'].includes(state.pane) ? $(state.pane) :
+const scroller = () => ['preview', 'image', 'office', 'font', 'media', 'program', 'binary', 'material'].includes(state.pane) ? $(state.pane) :
     ['table', 'folder', 'archive'].includes(state.pane) ? $(state.pane).querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
@@ -2189,7 +2381,7 @@ function reportPercent() {
     percent = Math.max(0, Math.min(100, Math.round(percent)));
     if (percent !== lastPercent) post('percent:' + (lastPercent = percent));
 }
-$('preview').addEventListener('scroll', reportPercent);
+$('main').addEventListener('scroll', reportPercent, true);   // from whatever scrolls in a view
 
 function setPercent(percent) {
     if (state.pane === 'editor') {
@@ -2201,19 +2393,19 @@ function setPercent(percent) {
     }
 }
 
-function searchTable(msg) {
+function searchTable(msg, grid = table, field = '') {
     const escaped = msg.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(msg.wholeWords ? `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])` : escaped, msg.matchCase ? 'u' : 'iu');
-    const rows = table.getRows('active');
+    const rows = grid.getRows('active');
     const step = msg.backwards ? -1 : 1;
     let i = msg.first ? (msg.backwards ? rows.length - 1 : 0) : tableHit + step;
     for (let tries = 0; tries < rows.length; tries++, i += step) {
         i = (i + rows.length) % rows.length;
-        if (!Object.values(rows[i].getData()).some(cell => pattern.test(cell))) continue;
+        if (!(field ? pattern.test(rows[i].getData()[field]) : Object.values(rows[i].getData()).some(cell => pattern.test(cell)))) continue;
         tableHit = i;
-        table.deselectRow();
+        grid.deselectRow();
         rows[i].select();
-        table.scrollToRow(rows[i], 'center', false);
+        grid.scrollToRow(rows[i], 'center', false);
         return true;
     }
     return false;
@@ -2226,11 +2418,20 @@ function search(msg) {
         found = editor.find(msg.text, { backwards: msg.backwards, caseSensitive: msg.matchCase, wholeWord: msg.wholeWords, regExp: false, wrap: true, skipCurrent: !msg.first });
     } else if (state.pane === 'binary') {
         return void findInBinary(msg.text, msg);   // says itself what it found
+    } else if (state.pane === 'folder' && folderTable) {   // by name, in all of the list (only the rows in view are on the page)
+        found = searchTable(msg, folderTable, 'name');
+    } else if (state.pane === 'archive' && archiveTable) {
+        found = searchTable(msg, archiveTable, 'name');
     } else if (state.pane === 'table' && table) {
         found = searchTable(msg);
     } else {
         if (msg.first) getSelection().removeAllRanges();
-        found = window.find(msg.text, msg.matchCase, msg.backwards, true, msg.wholeWords);
+        // The browser's search goes over the whole page: what it finds in the status bar does not count.
+        for (let tries = 0; tries < 30; tries++) {
+            found = window.find(msg.text, msg.matchCase, msg.backwards, true, msg.wholeWords);
+            if (!found || $(state.pane).contains(getSelection().anchorNode)) break;
+            found = false;
+        }
     }
     flash(found ? '' : `Not found: ${msg.text}`);
 }
@@ -2242,7 +2443,7 @@ function selectedText() {
 function selectAll() {
     if (state.pane === 'editor') editor.selectAll();
     else if (state.pane === 'preview') getSelection().selectAllChildren($('article'));
-    else if (['office', 'font', 'program', 'binary'].includes(state.pane)) getSelection().selectAllChildren($(state.pane));
+    else if (['office', 'font', 'program', 'binary', 'material'].includes(state.pane)) getSelection().selectAllChildren($(state.pane));
 }
 
 // --- keyboard and mouse ------------------------------------------------------
@@ -2266,7 +2467,7 @@ window.addEventListener('keydown', e => {
     if (e.ctrlKey && key === '0') return (image ? zoomImage(0) : zoom(0)), done();
     if (e.ctrlKey && key === 'r') return setRaw(!state.raw), done();
     if (e.ctrlKey && key === 'f' && state.pane === 'binary') return ($('st-find').hidden = false), $('st-find').select(), done();
-    if (e.ctrlKey ? OWN_CTRL_KEYS.has(key) : OWN_KEYS.has(e.key)) return;
+    if (OWN_KEYS.has(e.key) || (e.ctrlKey && OWN_CTRL_KEYS.has(key))) return;   // also Ctrl+Home, Ctrl+End
     post('key:' + e.keyCode);
     done();
 }, true);
@@ -2305,7 +2506,7 @@ const handlers = {
     error(msg) { state.id = state.loadedId = 0; renders++; showMessage(msg.text); updateStatus(); },
     params(msg) {   // Lister options changed (W toggles word wrap, F fit to window)
         if (msg.wrap !== hostWrap) setWrap(hostWrap = msg.wrap);
-        if (msg.fit !== hostFit && (hostFit = msg.fit, state.pane === 'image')) setFit(msg.fit);
+        if (msg.fit !== hostFit && (hostFit = msg.fit, state.pane === 'image')) setScale(msg.fit ? 'fit' : 'zoom');
     },
     search,
     copy() { const text = selectedText(); if (text) post('copy:' + text); },

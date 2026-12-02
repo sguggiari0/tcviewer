@@ -48,7 +48,7 @@ for f in "${items[@]}"; do
     path="$R\\${f//\//\\}"
     [ -d "$f" ] && path="$path\\"
     # The result line that follows this item's "> view:" line.
-    result=$(echo "$out" | grep -F -x -A1 "> view:$path" | tail -1 | sed 's/^  //')
+    result=$(echo "$out" | WANT="> view:$path" awk '$0 == ENVIRON["WANT"] { on = 1; next } on && /^> / { exit } on && /^  (SHOWN|DECLINED|TIMEOUT)/ { sub(/^  /, ""); print; exit }')
     case "$result" in "$(expected "$f")"*) status=ok ;; *) status=FAIL; fail=1 ;; esac
     printf '%-4s %-46s %s\n' "$status" "${f#test/}$([ -d "$f" ] && echo /)" "${result//\"/}"
 done

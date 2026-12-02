@@ -23,7 +23,8 @@ pictures, sound, video, PDF and Office documents, fonts, 3D models, programs and
 Needed: Windows 10 or 11 (64-bit), Total Commander 64-bit, and the WebView2 runtime, which is
 part of Windows 11 and of current Windows 10 (otherwise: Microsoft's "Evergreen WebView2
 Runtime" installer). The zip is all there is: the plugin, its web app and libraries. Nothing
-else has to be installed, and the plugin does not use the network.
+else has to be installed. The plugin itself does not use the network; only a Markdown or HTML
+file that refers to pictures on the web makes the view fetch those.
 
 To update: restart Total Commander first (it cannot replace a plugin it has used in that
 session), then open the new zip. When coming from a version before 0.2, also remove the plugin
@@ -48,6 +49,7 @@ versions gave it.
 | Spreadsheets (`xlsx`, `ods`) | Sortable table per sheet |
 | Fonts (`ttf`, `otf`, `woff`, `woff2`) | Specimen set in the font, with its names and every character |
 | 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`, `usd*`, `x3d`, `x`, `wrl`, `step`) | The model, to turn, move and zoom; wireframe, plain, textured or lit; skeleton and animation |
+| Material libraries (`mtl`) | Each material as a sphere, with its colours and textures; or raw |
 | Programs (`exe`, `dll`, `sys`, Total Commander plugins, …) | Icon, description, version, company, and what the file is |
 | Archives (`zip`, `7z`, `rar`, `tar`, `gz`, `cab`, `iso`, …) | What is in them: totals, and the list of entries |
 | Any other file | What kind it is, its dates, the readable text in it, and a dump of how it begins |
@@ -69,7 +71,10 @@ from the plugin, put a condition into the detect string, for example
 
 Images are shown in the top left corner at 100 %: one image pixel per screen pixel, whatever
 the display scaling. A picture larger than the view can be dragged or scrolled; **Fit** shrinks
-it to the view (Lister's own "fit to window" option switches it too). Transparent areas get a
+it to the view (Lister's own "fit to window" option switches it too), **Fill** makes it as
+large as the view allows, also a smaller one. The zoom chosen, or Fit, or Fill, holds for the
+pictures looked at next, until it is changed (a click on the percentage goes back to 100 %).
+Transparent areas get a
 checkerboard, which **Checker** switches off. Animated GIFs play. The status bar gives the size
 in pixels, the colour format, frames / icon sizes / layers, the resolution if the file states
 one, the file size and the zoom. TIFF, HEIC and JPEG XR are decoded by the codecs installed in
@@ -154,10 +159,13 @@ own; STEP files (CAD) by OpenCascade, which takes a second or two and is the lar
 the plugin (7 MB). Blender (`blend`) and Alembic (`abc`) files are not shown as models: no
 reader for them runs in a browser. Export them to one of the formats above.
 
+A material library (the `.mtl` file next to an `.obj`) is shown material by material: a sphere
+made of it, and what the file says about it (colours, shininess, opacity, textures).
+
 **Thumbnails.** In Total Commander's thumbnail view, 3D models (and Photoshop files) get a
-picture of their own: the model in plain grey on a clear ground, from the direction of the
-first view. Other kinds keep what Total Commander shows for them (Windows' thumbnail, or the
-icon). Total Commander keeps the thumbnails it once made: a file that still shows an old one
+picture of their own: the model on a clear ground, from the direction of the first view, with
+its materials and textures if it has any and in plain grey if not. Other kinds keep what Total
+Commander shows for them (Windows' thumbnail, or the icon). Total Commander keeps the thumbnails it once made: a file that still shows an old one
 (an STL file with Windows' own picture, say) gets the new one after *Re-load selected
 thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail cache in its settings.
 
@@ -185,7 +193,7 @@ Change Settings Files Directly* opens the file).
 
 A file that is not text and of no kind above is not turned into text (which gives a blob of
 rubbish): the view says what kind of file it is (by the way it begins, or its extension), its
-size, dates and attributes, lists the stretches of readable text in it, and shows its bytes
+icon, size, dates and attributes, lists the stretches of readable text in it, and shows its bytes
 as a dump: offsets, bytes in hexadecimal, and the same as characters. The dump covers the
 first 16 KB, or with **All** in the status bar the whole file, whatever its size (only what
 is in view is read). Searching (Ctrl+F, or Total Commander's F7) looks through the bytes
