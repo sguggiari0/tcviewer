@@ -1233,6 +1233,7 @@ async function modelThumbnail(path, ext, width, height) {
 // models looked at next.
 async function showModel() {
     const turn = renders, ext = state.ext;
+    closeItemMenu();
     const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks } = await loadModel(state.path, ext, state.id, () => turn === renders);
     const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
     if (turn !== renders) return;
@@ -1240,8 +1241,8 @@ async function showModel() {
     const axes = convention.up === 'Z' ? [[1, 0, 0], [0, 0, -1], [0, 1, 0]] : [[1, 0, 0], [0, 1, 0], [0, 0, convention.handed === 'left' ? -1 : 1]];
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()), radius = Math.max(size.length() / 2, 1e-6);
     // The ground grid: fine lines one step apart, stronger ones every ten. A step is one unit
-    // for a model a few units large, and the power of ten that suits for others.
-    const step = Math.pow(10, Math.round(Math.log10(radius / 4)));
+    // of the file, whatever the model's size; in a file that states centimeters or millimeters, one meter.
+    const meter = convention.stated && /^(cm|mm)$/.test(convention.unit), step = meter ? 1 / UNIT_METERS[convention.unit] : 1;
 
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, radius / 100, radius * 400);
     const lamp = new THREE.DirectionalLight(0xffffff, 1.6);   // shines from just beside the camera
@@ -1455,7 +1456,7 @@ async function showModel() {
     state.info = [blocks && blocks.title, blocks ? (blockPick.index >= 0 && blocks.items.length > 1 ? blocks.items[blockPick.index] + ': ' : '') + blocks.summary : plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
         counts.lights && plural(counts.lights, 'light'), counts.bones && plural(counts.bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
         `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,
-        convention.stated && `${convention.up} up${convention.handed === 'left' ? ', left-handed' : ''}`, `grid ${step}${unit}`].filter(Boolean).join(', ');
+        convention.stated && `${convention.up} up${convention.handed === 'left' ? ', left-handed' : ''}`, `grid 1${meter ? ' m' : unit}`].filter(Boolean).join(', ');
 }
 
 // Switches how the model is drawn: as a wireframe; shaded in plain grey; with its own
@@ -2404,6 +2405,7 @@ function updateStatus() {
     $('st-fly').hidden = !rigged;
     $('st-fly').classList.toggle('on', !!(model && model.flying()));
     $('st-item').hidden = !(rigged && (model.items.length > 1 || (model.items.length && !model.allItems)));
+    if ($('st-item').hidden) closeItemMenu();
     if (rigged && model.items.length) $('st-item').textContent = blockPick.index < 0 ? `All ${model.items.length}` : `${blockPick.index + 1}/${model.items.length} ${model.items[blockPick.index] || ''}`.trim();
     $('st-guides').classList.toggle('on', state.showGuides);
     $('st-skeleton').hidden = !(rigged && model.skeleton);
@@ -2472,14 +2474,34 @@ $('st-fly').addEventListener('click', () => {
     store.set('model.fly', model.flying() ? '1' : '0');
     updateStatus();
 });
-// The next model of a block file (after the last: all of them side by side).
+// The models of a block file to choose from: a list that opens upwards from its button, with
+// an entry for all of them side by side.
+function closeItemMenu() { $('st-menu').hidden = true; }
 $('st-item').addEventListener('click', () => {
+    const menu = $('st-menu');
+    if (!menu.hidden) return closeItemMenu();
     if (!model || !model.items.length) return;
-    const next = blockPick.index + 1;
-    blockPick.index = next < model.items.length ? next : model.allItems ? -1 : 0;
-    modelView = null;   // another thing to look at: its own first view
-    render();
+    const entries = [...(model.allItems && model.items.length > 1 ? [[-1, `All ${model.items.length}`]] : []), ...model.items.map((name, index) => [index, name])];
+    menu.replaceChildren(...entries.map(([index, label]) => {
+        const entry = Object.assign(document.createElement('div'), { textContent: label, className: index === blockPick.index ? 'on' : '' });
+        entry.addEventListener('click', () => {
+            closeItemMenu();
+            if (index === blockPick.index) return;
+            blockPick.index = index;
+            modelView = null;   // another thing to look at: its own first view
+            render();
+        });
+        return entry;
+    }));
+    menu.hidden = false;
+    const at = $('st-item').getBoundingClientRect();
+    menu.style.bottom = (window.innerHeight - at.top) + 'px';
+    menu.style.left = Math.max(0, Math.min(at.left, window.innerWidth - menu.offsetWidth)) + 'px';
+    const current = menu.querySelector('.on');
+    if (current) current.scrollIntoView({ block: 'nearest' });
 });
+window.addEventListener('pointerdown', e => { if (!$('st-menu').hidden && !e.target.closest('#st-menu, #st-item')) closeItemMenu(); }, true);
+window.addEventListener('blur', closeItemMenu);
 $('st-skeleton').addEventListener('click', () => setModelParts(!state.showSkeleton, state.showSkin));
 $('st-skin').addEventListener('click', () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin));   // without its skin, the skeleton at least
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
@@ -2581,6 +2603,7 @@ window.addEventListener('keydown', e => {
     if (e.target instanceof HTMLInputElement) return;   // typing in the editor's search box
     const key = e.key.toLowerCase();
     const done = () => { e.preventDefault(); e.stopPropagation(); };
+    if (!$('st-menu').hidden && key === 'escape') return closeItemMenu(), done();
     if (state.pane === 'media' && !e.ctrlKey && mediaKey(key)) return done();   // play / pause, seek, volume
     if (state.pane === 'model' && model && !e.ctrlKey && model.flyKey(key, true, e.shiftKey)) return done();   // flying: W A S D, Q, E, arrows
     if (state.pane === 'model' && model && key === 'home') return model.home(), done();   // back to the first view

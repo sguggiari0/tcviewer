@@ -1,5 +1,5 @@
 [plugininstall]
-description=TCViewer - previews text and code (Sublime style), Markdown, tables, images, audio, video, PDF, Office files, fonts, 3D models, programs, archives and folders (64-bit)
+description=TCViewer - previews text, code, Markdown, tables, images, audio, video, PDF, Office files, fonts, 3D models, programs, archives and folders (64-bit)
 type=wlx
 file=tcviewer.wlx64
 defaultdir=TCViewer

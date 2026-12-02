@@ -133,8 +133,8 @@ and at the end the notices stored in the file (designer, foundry, copyright, lic
 ### 3D models
 
 A 3D model is shown in a grey viewport over a faint ground grid (fine lines one step apart,
-stronger ones every ten; a step is one unit for a model a few units large, and a suitable power
-of ten otherwise), with the axes at the origin (x red, y green, z blue, one step long) and, in
+stronger ones every ten; a step is one unit of the file, or one meter where the file states
+centimeters or millimeters), with the axes at the origin (x red, y green, z blue, one step long) and, in
 the top right corner, how the axes are turned. **Grid** switches grid and axes off. Materials
 and textures are those the file names (taken from next to it). Drag turns the model, the right
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
@@ -170,8 +170,8 @@ made of it, and what the file says about it (colours, shininess, opacity, textur
 **Block assets.** A plain-text format of our own, `.blocks`, is shown as a 3D scene too. Such
 a file holds models built from boxes, cylinders, spheres and wedges, models taken from mesh
 files, and models that place other models (scenes, maps). A file with a scene opens on it; a
-file of plain models shows them all side by side. A button in the status bar steps through
-the models one at a time. A placed model is looked for in the file itself, then in the files
+file of plain models shows them all side by side. A button in the status bar opens a list of
+the models to choose from, with an entry for all of them. A placed model is looked for in the file itself, then in the files
 it includes, then in the other `.blocks` files of its folder. What a file gets wrong (an
 unknown keyword or colour, a line with the wrong number of numbers, a model that cannot be
 found, a placement cycle) is listed over the corner of the view, with line numbers, and the
