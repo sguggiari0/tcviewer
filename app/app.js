@@ -73,7 +73,7 @@ const state = {
     autoplay: false,
     modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
-    showGuides: true,   // the grid and the axes of the 3D view
+    showGrid: true, showAxes: true,   // the ground grid of the 3D view; its axes (at the origin and in the corner)
     binaryAll: false,   // the dump of a binary file goes over all of it, not just its first 16 KB
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, checker: true, shownZoom: 1,
@@ -1363,11 +1363,13 @@ async function showModel() {
         renderer.clear();
         renderer.render(scene, camera);
         // The axes in the top right corner, seen from where the camera looks at the model.
-        compassCamera.position.copy(camera.position).sub(controls.target).normalize().multiplyScalar(4);
-        compassCamera.quaternion.copy(camera.quaternion);
-        renderer.clearDepth();
-        renderer.setViewport(width - corner - 4, height - corner - 4, corner, corner);
-        renderer.render(compass, compassCamera);
+        if (state.showAxes) {
+            compassCamera.position.copy(camera.position).sub(controls.target).normalize().multiplyScalar(4);
+            compassCamera.quaternion.copy(camera.quaternion);
+            renderer.clearDepth();
+            renderer.setViewport(width - corner - 4, height - corner - 4, corner, corner);
+            renderer.render(compass, compassCamera);
+        }
         if ((mixer && model.playing) || flying) draw();
     };
     const draw = () => { pending = pending || requestAnimationFrame(paint); };
@@ -1469,7 +1471,8 @@ async function showModel() {
     if (skeleton) scene.add(skeleton);
     model = {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
-        skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, guides: [grid, origin], view,
+        skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view,
+        gridStep: meter ? '1 m' : '1' + (convention.stated && convention.unit ? ' ' + convention.unit : ''),   // from line to line of the grid
         home: () => { moved = false; modelView = null; fit(); fly.look.setFromQuaternion(camera.quaternion, 'YXZ'); moved = fly.on; },
         setFly, flying: () => fly.on,
         // A key of the flying camera went down or up; false if it is none of them (or nobody flies).
@@ -1487,17 +1490,18 @@ async function showModel() {
     };
     state.showSkeleton = store.get('model.skeleton') === '1';
     state.showSkin = true;
-    state.showGuides = store.get('model.guides') !== '0';
+    state.showGrid = (store.get('model.grid') || store.get('model.guides')) !== '0';
+    state.showAxes = (store.get('model.axes') || store.get('model.guides')) !== '0';
     if (clips.length) setModelClip(0);
     setModelMode(store.get('model.mode') || 'textured', false);
     fit();
     const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
     const duration = clips.length ? Math.max(...clips.map(clip => clip.duration)) : 0;
     if (store.get('model.fly') === '1') setFly(true);
-    state.info = [blocks && blocks.title, blocks ? (blockPick.index >= 0 && blocks.items.length > 1 ? blocks.items[blockPick.index] + ': ' : '') + blocks.summary : plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
+    state.info = [blocks ? blocks.summary : plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
         counts.lights && plural(counts.lights, 'light'), counts.bones && plural(counts.bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
         `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,
-        convention.stated && `${convention.up} up${convention.handed === 'left' ? ', left-handed' : ''}`, `grid 1${meter ? ' m' : unit}`].filter(Boolean).join(', ');
+        convention.stated && convention.handed === 'left' && 'left-handed'].filter(Boolean).join(', ');   // which axis is up shows in the corner
 }
 
 // Switches how the model is drawn: as a wireframe; shaded in plain grey; with its own
@@ -1522,15 +1526,18 @@ function setModelMode(wanted, remember = true) {
     model.scene.environment = mode === 'lit' ? null : model.environment;
     model.scene.environmentIntensity = mode === 'solid' ? 0.35 : 1;
     if (model.skeleton) model.skeleton.visible = state.showSkeleton;
-    for (const guide of model.guides) guide.visible = state.showGuides;
+    model.grid.visible = state.showGrid;
+    model.axes.visible = state.showAxes;
     model.draw();
     updateStatus();
 }
 
-// The ground grid and the axes at the origin can be switched off.
-function setModelGuides(shown) {
-    state.showGuides = shown;
-    store.set('model.guides', shown ? '1' : '0');
+// The ground grid can be switched off, and so can the axes (those at the origin and those in the corner).
+function setModelGuides(grid, axes) {
+    state.showGrid = grid;
+    state.showAxes = axes;
+    store.set('model.grid', grid ? '1' : '0');
+    store.set('model.axes', axes ? '1' : '0');
     setModelMode(state.modelMode, false);
 }
 
@@ -2446,7 +2453,7 @@ function updateStatus() {
     for (const button of $('st-binary').children) button.classList.toggle('on', (button.dataset.all === '1') === state.binaryAll);
     $('st-show').hidden = !rigged;
     $('st-fly').hidden = !rigged;
-    $('st-fly').classList.toggle('on', !!(model && model.flying()));
+    $('st-fly').textContent = model && model.flying() ? 'Fly' : 'Orbit';
     $('st-item').hidden = !(rigged && (model.items.length > 1 || (model.items.length && !model.allItems)));
     if (rigged && model.items.length) $('st-item').textContent = blockPick.index === -1 ? 'All in a row' : blockPick.index === -2 ? 'All in place' : model.items[blockPick.index] || '';
     $('st-play').hidden = !(rigged && model.clips.length);
@@ -2499,12 +2506,6 @@ $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
 $('st-checker').addEventListener('click', () => setChecker(!state.checker));
 $('st-autoplay').addEventListener('click', () => setAutoplay(!state.autoplay));
 for (const button of $('st-binary').children) button.addEventListener('click', () => setBinaryAll(button.dataset.all === '1'));
-$('st-fly').addEventListener('click', () => {
-    if (!model) return;
-    model.setFly(!model.flying());
-    store.set('model.fly', model.flying() ? '1' : '0');
-    updateStatus();
-});
 // --- menus of the status bar ----------------------------------------------------------
 // Where there are several things to choose from, a button of the status bar opens a list
 // upwards. entries() gives [{ label, on, pick, stay }]: `on` gets a tick, `stay` keeps the list
@@ -2539,26 +2540,23 @@ window.addEventListener('pointerdown', e => { if (menuOwner && !e.target.closest
 window.addEventListener('blur', closeMenu);
 
 const SCALE_NAMES = { zoom: 'Zoom', fit: 'Fit', fill: 'Fill' };
-$('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => [
-    { label: 'Zoom: 100 %, or as zoomed by hand', on: state.scale === 'zoom', pick: () => setScale('zoom') },
-    { label: 'Fit: shrink a larger picture to the window', on: state.scale === 'fit', pick: () => setScale('fit') },
-    { label: 'Fill: as large as the window, also a smaller picture', on: state.scale === 'fill', pick: () => setScale('fill') },
-]));
+$('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SCALE_NAMES).map(scale => ({ label: SCALE_NAMES[scale], on: state.scale === scale, pick: () => setScale(scale) }))));
 const SMOOTH_NAMES = { auto: 'Auto', nearest: 'Nearest', bilinear: 'Bilinear', bicubic: 'Bicubic' };
-$('st-smooth').addEventListener('click', e => openMenu(e.currentTarget, () => [
-    { label: 'Auto: smooth, single pixels from 200 %', on: state.smooth === 'auto', pick: () => setSmooth('auto') },
-    { label: 'Nearest: every pixel a square', on: state.smooth === 'nearest', pick: () => setSmooth('nearest') },
-    { label: 'Bilinear: smooth', on: state.smooth === 'bilinear', pick: () => setSmooth('bilinear') },
-    { label: 'Bicubic: smooth, with sharper edges', on: state.smooth === 'bicubic', pick: () => setSmooth('bicubic') },
-]));
+$('st-smooth').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SMOOTH_NAMES).map(smooth => ({ label: SMOOTH_NAMES[smooth], on: state.smooth === smooth, pick: () => setSmooth(smooth) }))));
 const MODE_NAMES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
-const MODE_HINTS = { wire: 'Wire: the edges of the triangles', solid: 'Solid: shaded, without materials', textured: 'Textured: with materials and textures', lit: 'Lit: with materials, under the lights in the file' };
-$('st-model').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.modes.map(mode => ({ label: MODE_HINTS[mode], on: mode === state.modelMode, pick: () => setModelMode(mode) })) : []));
+$('st-model').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.modes.map(mode => ({ label: MODE_NAMES[mode], on: mode === state.modelMode, pick: () => setModelMode(mode) })) : []));
+// The camera: turning about the model, or flying through it.
+$('st-fly').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [false, true].map(fly => ({ label: fly ? 'Fly' : 'Orbit', on: model.flying() === fly, pick: () => {
+    model.setFly(fly);
+    store.set('model.fly', fly ? '1' : '0');
+    updateStatus();
+} }))));
 // What is drawn besides the model, and of a rigged one.
 $('st-show').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [
-    { label: 'Grid and axes', on: state.showGuides, stay: true, pick: () => setModelGuides(!state.showGuides) },
+    { label: `Grid (${model.gridStep})`, on: state.showGrid, stay: true, pick: () => setModelGuides(!state.showGrid, state.showAxes) },
+    { label: 'Axes', on: state.showAxes, stay: true, pick: () => setModelGuides(state.showGrid, !state.showAxes) },
     ...(model.skeleton ? [{ label: 'Skeleton', on: state.showSkeleton, stay: true, pick: () => setModelParts(!state.showSkeleton, state.showSkin) }] : []),
-    ...(model.hasSkin ? [{ label: 'Skin (the meshes on the skeleton)', on: state.showSkin, stay: true, pick: () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin) }] : []),   // without its skin, the skeleton at least
+    ...(model.hasSkin ? [{ label: 'Skin', on: state.showSkin, stay: true, pick: () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin) }] : []),   // without its skin, the skeleton at least
 ]));
 // The models of a block file, with entries for all of them: side by side, or each in its place.
 $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
@@ -2570,8 +2568,8 @@ $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
         render();
     };
     return [...(model.allItems && model.items.length > 1 ? [
-        { label: `All in a row: the ${model.items.length} models side by side`, on: blockPick.index === -1, pick: choose(-1) },
-        { label: 'All in place: every model where its coordinates put it', on: blockPick.index === -2, pick: choose(-2) }] : []),
+        { label: 'All in a row', on: blockPick.index === -1, pick: choose(-1) },
+        { label: 'All in place', on: blockPick.index === -2, pick: choose(-2) }] : []),
         ...model.items.map((name, index) => ({ label: name, on: index === blockPick.index, pick: choose(index) }))];
 }));
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));

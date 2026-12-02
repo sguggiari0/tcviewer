@@ -138,13 +138,13 @@ and at the end the notices stored in the file (designer, foundry, copyright, lic
 A 3D model is shown in a grey viewport over a faint ground grid (fine lines one step apart,
 stronger ones every ten; a step is one unit of the file, or one meter where the file states
 centimeters or millimeters), with the axes at the origin (x red, y green, z blue, one step long) and, in
-the top right corner, how the axes are turned (**Show** in the status bar switches grid and axes
-off). Materials
+the top right corner, how the axes are turned (**Show** in the status bar switches the grid and
+the axes off, each by itself, and gives the grid step). Materials
 and textures are those the file names (taken from next to it). Drag turns the model, the right
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
 view. A view chosen by hand stays for the models looked at next, until Home is pressed.
 
-**Fly** in the status bar (remembered) swaps turning the model for flying through it, which
+The camera list in the status bar (remembered) swaps **Orbit**, turning the model, for **Fly**, flying through it, which
 suits large scenes: W A S D or the arrow keys move, Q / E go down / up, dragging looks around,
 the wheel sets the speed and Shift goes four times as fast.
 
@@ -163,8 +163,8 @@ ones (`app/model-batch.js`).
 
 The model is shown the way its file means it: with z up where the file or its format says so,
 mirrored for a left-handed one. The status bar counts objects, triangles, vertices, lights,
-bones and animations, and gives the size, the up axis and the unit (where the file or its
-format states them) and the grid step. Models in a text format can also be read as text
+bones and animations, and gives the size with its unit (where the file or its
+format states one). Models in a text format can also be read as text
 (**Raw**).
 
 OBJ, STL, PLY, glTF, FBX, Collada, 3MF, 3D Studio, USD (`usd`, `usda`, `usdc`, `usdz`) and
