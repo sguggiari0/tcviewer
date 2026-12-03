@@ -21,6 +21,7 @@ OCCT_VER=0.0.23
 JSZIP_VER=3.10.2
 DOCX_PREVIEW_VER=0.4.1
 SHEETJS_VER=0.20.3
+MATERIAL_ICONS_VER=5.40.0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DL="$ROOT/.deps"
@@ -162,6 +163,17 @@ mkdir -p "$VENDOR/occt"
 O="$DL/occt-import-js/x/package"
 cp "$O/dist/occt-import-js.js" "$O/dist/occt-import-js.wasm" "$O"/LICENSE* "$VENDOR/occt/"
 
+# Thumbnails of text and code files: a sheet of paper with the sign of the language on it.
+# The signs are those of the Material Icon Theme (one style for all languages); only the
+# ones app/app.js names (FILE_ICONS) are taken.
+npm material-icon-theme "$MATERIAL_ICONS_VER"
+mkdir -p "$VENDOR/file-icons"
+M="$DL/material-icon-theme/x/package"
+cp "$M"/LICENSE* "$VENDOR/file-icons/"
+for icon in $(grep -o "^const FILE_ICONS = .*" "$ROOT/app/app.js" | grep -o "'[a-z0-9_-]*'" | tr -d "'" | sort -u); do
+  if [ -f "$M/icons/$icon.svg" ]; then cp "$M/icons/$icon.svg" "$VENDOR/file-icons/"; else echo "file-icons: no icon named $icon"; fi
+done
+
 cat > "$VENDOR/VERSIONS.txt" <<EOF
 ace-builds $ACE_VER (BSD-3-Clause)
 marked $MARKED_VER (MIT)
@@ -175,5 +187,6 @@ occt-import-js $OCCT_VER (LGPL-2.1; OpenCascade Technology)
 jszip $JSZIP_VER (MIT OR GPL-3.0-or-later)
 docx-preview $DOCX_PREVIEW_VER (Apache-2.0)
 xlsx (SheetJS) $SHEETJS_VER (Apache-2.0)
+material-icon-theme $MATERIAL_ICONS_VER (MIT)
 EOF
 echo "vendor: $(du -sh "$VENDOR" | cut -f1) in $(find "$VENDOR" -type f | wc -l) files"

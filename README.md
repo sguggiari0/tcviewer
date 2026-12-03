@@ -120,8 +120,13 @@ do not run, and a link to the web opens in your browser rather than in the view.
 
 Word files are rendered by docx-preview (pages with their size and margins, styles, lists,
 tables, pictures, headers and footers) and spreadsheets are read by SheetJS (cell values as
-formatted in the file), one sheet at a time with the sheets' names above the table; a formula
-without a stored result appears as the formula. OpenDocument Text and RTF files are shown by
+formatted in the file), one sheet at a time with the sheets' names above it. A sheet looks
+like one (white, lettered columns, numbers at the right), unlike the table of a CSV file. A
+formula stored without its result is worked out where it is one of the common kinds
+(arithmetic, cells and ranges of the same sheet, SUM, AVERAGE, MIN, MAX, COUNT, ROUND, IF and
+a few more); any other appears as the formula. A page of a Word, OpenDocument Text or RTF
+file keeps its width and its line breaks: in a view narrower than the page, the whole page is
+drawn smaller. OpenDocument Text and RTF files are shown by
 readers of the plugin's own as one long page with their text, basic formatting, headings,
 lists, tables and pictures, and PowerPoint files slide by slide, with texts and pictures where
 the slide, its layout or its master put them. Those are previews, not renditions: charts, drawn
@@ -142,7 +147,9 @@ the top right corner, how the axes are turned (**Show** in the status bar switch
 the axes off, each by itself, and gives the grid step). Materials
 and textures are those the file names (taken from next to it). Drag turns the model, the right
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
-view. A view chosen by hand stays for the models looked at next, until Home is pressed.
+view (so does **Recenter** in the camera list). A view chosen by hand stays for the models
+looked at next, until Home is pressed; choosing another model of a block file never moves
+the camera.
 
 The camera list in the status bar (remembered) swaps **Orbit**, turning the model, for **Fly**, flying through it, which
 suits large scenes: W A S D or the arrow keys move, Q / E go down / up, dragging looks around,
@@ -174,7 +181,8 @@ the plugin (7 MB). Blender (`blend`) and Alembic (`abc`) files are not shown as 
 reader for them runs in a browser. Export them to one of the formats above.
 
 A material library (the `.mtl` file next to an `.obj`) is shown material by material: a sphere
-made of it, and what the file says about it (colours, shininess, opacity, textures).
+made of it, and what the file says about it (colours, shininess, opacity, textures). A list in
+the status bar swaps the sphere for a box, a plane, a cylinder or a torus.
 
 **Block assets.** A plain-text format of our own, `.blocks`, is shown as a 3D scene too. Such
 a file holds models built from boxes, cylinders, spheres and wedges, models taken from mesh
@@ -196,7 +204,10 @@ section: the tokens, the keywords (one entry each), and the solids are each in o
 
 **Thumbnails.** In Total Commander's thumbnail view, 3D models (and Photoshop files) get a
 picture of their own: the model on a clear ground, from the direction of the first view, with
-its materials and textures if it has any and in plain grey if not. Other kinds keep what Total
+its materials and textures if it has any and in plain grey if not. Text and code files get a
+sheet of paper with the sign of their kind (Python, JSON, Markdown, ...; the signs are those
+of the Material Icon Theme), or with their extension written on it: one style for all of
+them, whatever programs are installed. Other kinds keep what Total
 Commander shows for them (Windows' thumbnail, or the icon). Total Commander keeps the thumbnails it once made: a file that still shows an old one
 (an STL file with Windows' own picture, say) gets the new one after *Re-load selected
 thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail cache in its settings.
@@ -287,6 +298,7 @@ rest, mostly with existing libraries:
 | Windows' property system and thumbnails, from the plugin | Details, tags and covers of audio and video files |
 | [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) + [JSZip](https://stuk.github.io/jszip/) | Word files |
 | [SheetJS](https://sheetjs.com/) (mini build) | Excel and OpenDocument spreadsheets |
+| [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (the signs used) | Thumbnails of text and code files |
 | [three.js](https://threejs.org/) with its loaders and orbit controls | 3D models |
 | [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade as WebAssembly, in a worker) | STEP files |
 | Windows' version and icon functions, and readers in the plugin | Programs, zip directories |

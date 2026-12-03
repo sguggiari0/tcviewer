@@ -166,7 +166,7 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 /* --- office documents: pages (and slides) on the view's background, like a PDF ---------- */
 #office { overflow: auto; outline: none; padding: 16px; box-sizing: border-box; }
 #office .page, #office .slide { box-sizing: border-box; max-width: 100%; margin: 0 auto 16px; background: #fff; color: #000; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); user-select: text; }
-#office .page { width: 21cm; min-height: 6cm; padding: 2.5cm 2.5cm; line-height: 1.35; overflow-wrap: anywhere; }
+#office .page { width: 21cm; max-width: none; min-height: 6cm; padding: 2.5cm 2.5cm; line-height: 1.35; overflow-wrap: anywhere; }
 #office .page p { margin: 0 0 8pt; white-space: pre-wrap; tab-size: 8; }
 #office .page h1, #office .page h2, #office .page h3, #office .page h4, #office .page h5, #office .page h6 { margin: 14pt 0 6pt; line-height: 1.2; white-space: pre-wrap; }
 #office .page h1 { font-size: 16pt; } #office .page h2 { font-size: 13pt; } #office .page h3 { font-size: 12pt; }
@@ -214,7 +214,7 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 
 /* --- Word files as rendered by docx-preview: its pages on the view's background --------- */
 #office .rendition .docx-wrapper { background: none; padding: 0; }
-#office .rendition .docx-wrapper > section.docx { margin-bottom: 16px; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); max-width: 100%; box-sizing: border-box; color: #000; user-select: text; }
+#office .rendition .docx-wrapper > section.docx { margin-bottom: 16px; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); box-sizing: border-box; color: #000; user-select: text; }
 
 /* --- 3D models: the canvas fills the view ----------------------------------------------- */
 /* The background is the grey of a 3D program's viewport, on which black wires and a grey model show. */
@@ -299,3 +299,19 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #status button.menu::after { content: " \25BE"; opacity: .6; }   /* opens a list */
 /* An enlarged picture drawn bicubically: over the part of the picture in view. */
 #im-sharp { position: absolute; pointer-events: none; }
+/* --- a sheet of a spreadsheet: looks like one (white, lettered columns), unlike a CSV table --- */
+#main #table.sheet .tabulator { background: #fff; color: #000; font: 11pt Calibri, "Segoe UI", sans-serif; }
+#main #table.sheet .tabulator .tabulator-header { background: #f3f3f3; color: #444; border-bottom: 1px solid #c8c8c8; font-weight: normal; }
+#main #table.sheet .tabulator .tabulator-header .tabulator-col { background: #f3f3f3; border-right: 1px solid #d4d4d4; }
+#main #table.sheet .tabulator .tabulator-header .tabulator-col .tabulator-col-content { padding: 2px 6px; }
+#main #table.sheet .tabulator .tabulator-tableholder, #main #table.sheet .tabulator .tabulator-tableholder .tabulator-table { background: #fff; color: #000; }
+#main #table.sheet .tabulator .tabulator-row, #main #table.sheet .tabulator .tabulator-row.tabulator-row-even { background: #fff; color: #000; border-bottom: 1px solid #e1e1e1; }
+#main #table.sheet .tabulator .tabulator-row.tabulator-selectable:hover { background: #fff; }
+#main #table.sheet .tabulator .tabulator-row.tabulator-selected, #main #table.sheet .tabulator .tabulator-row.tabulator-selected:hover { background: #e8f2ec; }
+#main #table.sheet .tabulator .tabulator-row .tabulator-cell { padding: 2px 6px; border-right: 1px solid #e1e1e1; }
+#main #table.sheet .tabulator .tabulator-row .tabulator-cell.rownum, #main #table.sheet .tabulator .tabulator-header .tabulator-col.rownum { background: #f3f3f3; color: #444; border-right: 1px solid #c8c8c8; text-align: center; }
+#main #table.sheet .tabulator .tabulator-row .tabulator-cell.tabulator-frozen.tabulator-frozen-left { border-right: 1px solid #c8c8c8; }
+#table.sheet #sheets { background: #f3f3f3; border-bottom: 1px solid #c8c8c8; }
+#table.sheet #sheets button { color: #555; }
+#table.sheet #sheets button:hover { color: #000; }
+#table.sheet #sheets button.on { background: #fff; border-color: #c8c8c8; color: #0b6a3a; }

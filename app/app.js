@@ -80,6 +80,7 @@ const state = {
     scale: 'zoom',   // how an image is sized: zoom (by state.zoom) | fit (shrunk to the view if larger) | fill (as large as the view lets it be)
     scaleChosen: 'zoom',   // the sizing chosen in the status bar, which the next image gets; `scale` differs from it while a fitted or filled image is zoomed by hand
     smooth: 'auto',   // how an enlarged image is drawn: auto (smooth, pixels from 200 %) | nearest | bilinear | bicubic
+    materialShape: 'sphere',   // the solid the samples of a material library are made of
     info: '',
 };
 let hostWrap = false;    // word wrap as last set in Total Commander
@@ -355,13 +356,22 @@ async function showTable() {
 }
 
 // Shows rows of cell texts (of a CSV file, or of a sheet of a spreadsheet) as a table.
-async function showGrid(rows) {
+const columnLetters = index => { let letters = ''; for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + (n - 1) % 26) + letters; return letters; };
+
+// A sheet of a spreadsheet looks like one: white, with lettered columns, and every row is data.
+// A cell of a sheet: a number stands at the right, as in a spreadsheet.
+const sheetCell = cell => {
+    const value = String(cell.getValue() ?? '');
+    if (value.trim() !== '' && !isNaN(value.replace(/,(?=\d{3})/g, ''))) cell.getElement().style.textAlign = 'right';
+    return escapeHtml(value);
+};
+async function showGrid(rows, sheet = false) {
     const turn = renders;
     await loadScript('vendor/tabulator/tabulator.min.js');
     if (turn !== renders) return;
     const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
     // The first row is taken as the header unless it looks like data.
-    const hasHeader = rows.length > 1 && rows[0].every(cell => cell.trim() !== '' && isNaN(cell));
+    const hasHeader = !sheet && rows.length > 1 && rows[0].every(cell => cell.trim() !== '' && isNaN(cell));
     const titles = hasHeader ? rows.shift() : [];
     // One pass over the data: the records for Tabulator, and per column the longest value (for the
     // column width; Tabulator itself would only measure the rows on screen) and whether it is numeric.
@@ -376,7 +386,7 @@ async function showGrid(rows) {
         return record;
     });
     const probe = document.body.appendChild(document.createElement('span'));
-    probe.style.cssText = 'position:absolute;visibility:hidden;font:var(--font-px) var(--mono)';
+    probe.style.cssText = 'position:absolute;visibility:hidden;font:' + (sheet ? '11pt Calibri, "Segoe UI", sans-serif' : 'var(--font-px) var(--mono)');
     probe.textContent = '0'.repeat(100);
     const charWidth = probe.getBoundingClientRect().width / 100;
     probe.remove();
@@ -384,11 +394,12 @@ async function showGrid(rows) {
     const columns = [{ title: '', field: '#', formatter: 'rownum', hozAlign: 'right', headerSort: false, frozen: true, resizable: false, cssClass: 'rownum', width: widthFor(String(rows.length).length + 1) }];
     for (let i = 0; i < width; i++) {
         const numeric = numbers[i] > 0 && !texts[i];
-        const title = titles[i] || `Column ${i + 1}`;
-        columns.push({ title: escapeHtml(title), field: 'c' + i, hozAlign: numeric ? 'right' : 'left', sorter: numeric ? 'number' : 'string', width: widthFor(Math.max(longest[i], title.length + 5)) });
+        const title = sheet ? columnLetters(i) : titles[i] || `Column ${i + 1}`;
+        columns.push({ title: escapeHtml(title), field: 'c' + i, hozAlign: numeric ? 'right' : 'left', sorter: numeric ? 'number' : 'string', width: widthFor(Math.max(longest[i], title.length + 5)), ...(sheet ? { headerSort: false, headerHozAlign: 'center', hozAlign: 'left', formatter: sheetCell } : {}) });
     }
     state.info = `${plural(rows.length, 'row')} × ${plural(width, 'column')}`;
     closeTable();
+    $('table').classList.toggle('sheet', sheet);
     $('sheets').hidden = !(state.sheets && state.sheets.length > 1);   // the names of a spreadsheet's sheets
     show('table');   // Tabulator measures its container, so that has to be visible first
     table = new Tabulator($('grid'), {
@@ -811,7 +822,8 @@ function describeMedia(details, video, measured) {
         video && width && `${width} × ${height}`,
         duration && formatDuration(duration),
         video && number('System.Video.FrameRate') && `${+(number('System.Video.FrameRate') / 1000).toFixed(2)} fps`,
-        codec,
+        // The codec, unless it says what the format's name says already, or is what Windows decodes to and not what is in the file.
+        video || !(!codec || codec.toLowerCase() === (MEDIA_FORMATS[state.ext] || state.ext).toLowerCase() || (codec === 'PCM' && !/^(wav|aiff?)$/.test(state.ext))) ? codec : '',
         !video && number('System.Audio.SampleRate') && `${+(number('System.Audio.SampleRate') / 1000).toFixed(1)} kHz`,
         !video && channels && ({ 1: 'mono', 2: 'stereo' }[channels] || `${channels} channels`),
         bitrate && (bitrate >= 1e6 ? `${(bitrate / 1e6).toFixed(1)} Mbit/s` : `${Math.round(bitrate / 1000)} kbit/s`),
@@ -972,6 +984,7 @@ const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) 
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
 let modelView = null;    // the view chosen by hand on the last model, for the next: { position, target, radius }
+let keepModelView = false;   // the next model gets the very view of this one (another model of the same file was chosen)
 // Which of the models of a block asset file, or of the maps of a map file, is shown: { path, index }
 // (index -1: all the models of an asset file, side by side).
 let blockPick = { path: '', index: 0 };
@@ -983,7 +996,8 @@ function closeModel() {
     const closing = model;
     model = null;   // first: whatever goes wrong below, the view is closed
     if (!closing) return;
-    modelView = closing.view() || modelView;
+    modelView = keepModelView ? { ...closing.view(true), exact: true } : closing.view() || modelView;
+    keepModelView = false;
     closing.observer.disconnect();
     closing.controls.dispose();
     if (closing.environment) closing.environment.dispose();
@@ -1389,8 +1403,9 @@ async function showModel() {
             // A view chosen by hand on the model before: the very same here. Only for a model of
             // another order of size (the same scene in centimetres, say) it is scaled to fit.
             const far = modelView && new THREE.Vector3().fromArray(modelView.target).multiplyScalar(radius / modelView.radius > 0.5 && radius / modelView.radius < 2 ? 1 : radius / modelView.radius).distanceTo(center) > radius * 8;
-            if (modelView && !far) {   // (a model that lies elsewhere altogether gets its own first view)
-                const ratio = radius / modelView.radius, scale = ratio > 0.5 && ratio < 2 ? 1 : ratio;
+            if (modelView && (modelView.exact || !far)) {   // (a model that lies elsewhere altogether gets its own first view)
+                const ratio = radius / modelView.radius, scale = modelView.exact || (ratio > 0.5 && ratio < 2) ? 1 : ratio;
+                modelView.exact = false;
                 controls.target.fromArray(modelView.target).multiplyScalar(scale);
                 camera.position.fromArray(modelView.position).multiplyScalar(scale);
                 controls.update();
@@ -1451,9 +1466,9 @@ async function showModel() {
         flash(`Flying speed × ${+fly.speed.toPrecision(2)}`);
     }, { passive: false });
     // The view as it was left, for the next model (see closeModel).
-    const view = () => {
+    const view = force => {
         if (fly.on) controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(camera.position.distanceTo(controls.target) || radius));
-        return moved ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
+        return moved || force ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
     };
     // A texture with see-through parts makes its material see-through, which shows only once
     // the picture is there.
@@ -1474,7 +1489,7 @@ async function showModel() {
     model = {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
         skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view,
-        gridStep: meter ? '1 m' : '1' + (convention.stated && convention.unit ? ' ' + convention.unit : ''),   // from line to line of the grid
+        gridStep: meter ? '1 m' : '1' + (convention.stated && convention.unit ? ' ' + convention.unit : ' unit'),   // from line to line of the grid
         home: () => { moved = false; modelView = null; fit(); fly.look.setFromQuaternion(camera.quaternion, 'YXZ'); moved = fly.on; },
         setFly, flying: () => fly.on,
         // A key of the flying camera went down or up; false if it is none of them (or nobody flies).
@@ -1573,6 +1588,17 @@ function setModelPlaying(playing) {
 // --- material libraries (.mtl) ----------------------------------------------------
 
 let materialView = null;   // what draws the samples of the library on screen: { renderer, materials }
+// The solid the samples are made of, as chosen in the status bar.
+const MATERIAL_SHAPES = { sphere: 'Sphere', box: 'Box', plane: 'Plane', cylinder: 'Cylinder', torus: 'Torus' };
+const MATERIAL_TILT = { sphere: [0, 0, 0], box: [0.45, 0.65, 0], plane: [-0.3, 0.35, 0], cylinder: [0.4, 0, 0], torus: [-0.65, 0.35, 0] };
+const materialShape = (THREE, shape) => shape === 'box' ? new THREE.BoxGeometry(1.45, 1.45, 1.45) : shape === 'plane' ? new THREE.PlaneGeometry(1.9, 1.9) :
+    shape === 'cylinder' ? new THREE.CylinderGeometry(0.8, 0.8, 1.7, 64) : shape === 'torus' ? new THREE.TorusGeometry(0.72, 0.3, 32, 96) : new THREE.SphereGeometry(1, 64, 40);
+function setMaterialShape(shape) {
+    state.materialShape = shape;
+    store.set('material.shape', shape);
+    if (materialView) materialView.setShape(shape);
+    updateStatus();
+}
 
 function closeMaterial() {
     const closing = materialView;
@@ -1611,8 +1637,10 @@ async function showMaterial() {
     renderer.setSize(SIZE, SIZE, false);
     const room = new THREE.PMREMGenerator(renderer), environment = room.fromScene(new RoomEnvironment(), 0.04).texture;
     room.dispose();
-    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20), geometry = new THREE.SphereGeometry(1, 64, 40);
+    state.materialShape = MATERIAL_SHAPES[store.get('material.shape')] ? store.get('material.shape') : 'sphere';
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20), geometry = materialShape(THREE, state.materialShape);
     const sphere = new THREE.Mesh(geometry), lamp = new THREE.DirectionalLight(0xffffff, 1.6);
+    sphere.rotation.set(...MATERIAL_TILT[state.materialShape]);
     lamp.position.set(0.5, 0.7, 1);
     camera.position.set(0, 0, 4.1);
     camera.add(lamp);
@@ -1657,6 +1685,12 @@ async function showMaterial() {
             item.context.clearRect(0, 0, SIZE * dpr, SIZE * dpr);
             item.context.drawImage(renderer.domElement, 0, 0);
         }
+    };
+    view.setShape = shape => {
+        view.geometry.dispose();
+        view.geometry = sphere.geometry = materialShape(THREE, shape);
+        sphere.rotation.set(...MATERIAL_TILT[shape]);
+        paint();
     };
     paint();
     manager.onLoad = paint;   // when the textures are there
@@ -2004,13 +2038,75 @@ $('st-find').addEventListener('keydown', e => {
 
 // --- thumbnails (for Total Commander's thumbnail view) --------------------------
 
+// Text and code files get a sheet of paper as thumbnail, with the sign of their kind on it: one
+// style for all of them, whatever programs are installed. The signs are those of the Material
+// Icon Theme (vendor/file-icons), by extension or, for a file without one, by its whole name.
+// (One line: tools/fetch-deps.sh takes the names of the signs to copy from it.)
+const FILE_ICONS = { py: 'python', pyw: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', mts: 'typescript', jsx: 'react', tsx: 'react_ts', json: 'json', jsonc: 'json', json5: 'json', yaml: 'yaml', yml: 'yaml', xml: 'xml', xsd: 'xml', xsl: 'xml', html: 'html', htm: 'html', css: 'css', scss: 'sass', sass: 'sass', less: 'less', md: 'markdown', markdown: 'markdown', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', c: 'c', h: 'h', hpp: 'hpp', hh: 'hpp', hxx: 'hpp', cs: 'csharp', java: 'java', go: 'go', rs: 'rust', lua: 'lua', luau: 'luau', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', sh: 'console', bash: 'console', zsh: 'console', bat: 'console', cmd: 'console', sql: 'database', dockerfile: 'docker', ini: 'settings', cfg: 'settings', conf: 'settings', properties: 'settings', toml: 'toml', txt: 'document', text: 'document', log: 'log', php: 'php', rb: 'ruby', swift: 'swift', kt: 'kotlin', kts: 'kotlin', vue: 'vue', svelte: 'svelte', gitignore: 'git', gitattributes: 'git', gitmodules: 'git', makefile: 'makefile', mk: 'makefile', cmake: 'cmake', r: 'r', dart: 'dart', pl: 'perl', pm: 'perl', scala: 'scala', hs: 'haskell', csv: 'table', tsv: 'table', tex: 'tex', diff: 'diff', patch: 'diff', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', jl: 'julia', ex: 'elixir', exs: 'elixir', erl: 'erlang', clj: 'clojure', fs: 'fsharp', fsx: 'fsharp', sln: 'visualstudio', vcxproj: 'visualstudio', csproj: 'visualstudio', gradle: 'gradle', asm: 'assembly', s: 'assembly', glsl: 'shader', hlsl: 'shader', vert: 'shader', frag: 'shader', proto: 'proto', graphql: 'graphql', gql: 'graphql', tf: 'terraform', nix: 'nix', vim: 'vim', license: 'certificate', readme: 'readme', changelog: 'changelog' };
+const iconSigns = new Map();    // name of a sign -> a promise of its picture (null if there is none)
+const iconThumbs = new Map();   // sign or label, and size -> the finished thumbnail (a data: URL)
+async function fileThumbnail(path, width, height) {
+    const name = path.slice(path.lastIndexOf('\\') + 1).toLowerCase(), ext = extensionOf(name);
+    const icon = (Object.hasOwn(FILE_ICONS, ext) && FILE_ICONS[ext]) || (Object.hasOwn(FILE_ICONS, name) && FILE_ICONS[name]) || '';
+    const label = !icon && /^[a-z0-9_+#-]{1,5}$/.test(ext) ? ext.toUpperCase() : '';   // no sign for it: its extension, written out
+    const key = `${icon}|${label}|${width}|${height}`;
+    if (iconThumbs.has(key)) return iconThumbs.get(key);
+    if (icon && !iconSigns.has(icon)) {
+        iconSigns.set(icon, new Promise(resolve => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => resolve(null);
+            image.src = `vendor/file-icons/${icon}.svg`;
+        }));
+    }
+    const sign = icon ? await iconSigns.get(icon) : null;
+    const canvas = Object.assign(document.createElement('canvas'), { width, height }), context = canvas.getContext('2d');
+    // The sheet: upright, with its top right corner folded over.
+    const h = Math.round(height * 0.8), w = Math.round(Math.min(width * 0.8, h * 0.78)), x = Math.round((width - w) / 2) + 0.5, y = Math.round((height - h) / 2) + 0.5;
+    const fold = Math.round(w * 0.28), line = Math.max(1, Math.round(height / 110));
+    Object.assign(context, { lineWidth: line, lineJoin: 'round', strokeStyle: '#a9b0bb' });
+    context.beginPath();
+    context.moveTo(x, y);
+    context.lineTo(x + w - fold, y);
+    context.lineTo(x + w - 1, y + fold);
+    context.lineTo(x + w - 1, y + h - 1);
+    context.lineTo(x, y + h - 1);
+    context.closePath();
+    context.fillStyle = '#ffffff';
+    context.fill();
+    context.stroke();
+    context.beginPath();
+    context.moveTo(x + w - fold, y);
+    context.lineTo(x + w - fold, y + fold);
+    context.lineTo(x + w - 1, y + fold);
+    context.closePath();
+    context.fillStyle = '#e4e8ee';
+    context.fill();
+    context.stroke();
+    if (sign) {
+        const size = Math.round(w * 0.66);
+        context.drawImage(sign, Math.round(x + (w - size) / 2), Math.round(y + h * 0.58 - size / 2), size, size);
+    } else if (label) {
+        Object.assign(context, { font: `600 ${Math.round(w * (label.length > 3 ? 0.23 : 0.3))}px "Segoe UI", sans-serif`, textAlign: 'center', textBaseline: 'middle', fillStyle: '#5d6979' });
+        context.fillText(label, x + w / 2, y + h * 0.6);
+    } else {   // nothing known about it: lines of writing
+        context.fillStyle = '#c3c9d2';
+        for (let row = 0; row < 5; row++) context.fillRect(Math.round(x + w * 0.18), Math.round(y + h * (0.38 + row * 0.1)), Math.round(w * (row === 4 ? 0.4 : 0.64)), Math.max(1, Math.round(h * 0.035)));
+    }
+    const picture = canvas.toDataURL('image/png');
+    iconThumbs.set(key, picture);
+    return picture;
+}
+
 // Asked by the plugin's thumbnail thread, in a page of its own that shows nothing: draws a
 // small picture of a file and hands it back as a PNG (or as nothing, if there is none to be had).
 async function thumbnail(msg) {
     let picture = '';
     try {
         const ext = extensionOf(msg.path);
-        if (kindOf(ext) === 'model') {
+        if (kindOf(ext) !== 'model' && !PHOTOSHOP.test(ext)) {   // text and code: a sheet of paper with the sign of its kind
+            picture = await fileThumbnail(msg.path, msg.width, msg.height);
+        } else if (kindOf(ext) === 'model') {
             picture = await modelThumbnail(msg.path, ext, msg.width, msg.height);
         } else if (PHOTOSHOP.test(ext)) {   // the flattened picture stored in the file, on a checkerboard-free ground
             await loadScript('vendor/ag-psd/bundle.js');
@@ -2043,6 +2139,19 @@ function closeOffice() {
     officeUrls = [];
 }
 
+// A page keeps its width and the way its lines break: in a view narrower than the page, the
+// whole page is drawn smaller.
+function layoutOffice() {
+    const box = $('office'), room = box.clientWidth - 32;
+    if (state.pane !== 'office' || room <= 0) return;
+    for (const page of box.querySelectorAll(':scope > .page, .rendition section.docx')) {
+        page.style.zoom = '';
+        const width = page.offsetWidth;
+        page.style.zoom = width > room ? room / width : '';
+    }
+}
+window.addEventListener('resize', layoutOffice);
+
 // Word, OpenDocument, PowerPoint and RTF files are shown as pages built from their text,
 // formatting, tables and pictures; spreadsheets as tables, one per sheet (see office.js).
 async function showOffice() {
@@ -2067,6 +2176,7 @@ async function showOffice() {
     $('office').replaceChildren(...result.pages);
     state.info = result.info;
     show('office');
+    layoutOffice();
     $('office').scrollTop = 0;
 }
 
@@ -2083,7 +2193,7 @@ async function showSheet() {
         });
         return button;
     }));
-    await showGrid(sheets[state.sheet].rows.map(row => [...row]));
+    await showGrid(sheets[state.sheet].rows.map(row => [...row]), true);
     if (turn === renders && sheets.length > 1) state.info += `, sheet ${state.sheet + 1} of ${sheets.length}`;
 }
 
@@ -2167,7 +2277,7 @@ async function fontDetails(buffer) {
 }
 
 const FONT_SAMPLE = 'The quick brown fox jumps over the lazy dog';
-const FONT_GLYPHS = ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789  .,:;!?\'"()[]{}@#$%&*+-=/\\<>',
+const FONT_GLYPHS = ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789  .,:;!?\'"()[]{}@#$%&*+-=/\\<>^_`|~',
     'ÀÁÂÄÅÆÇÈÉÊËÍÑÓÖØÚÜß  àáâäåæçèéêëíñóöøúü  €£¥§©®™°±×÷'];
 
 // A font is shown by a specimen set in it: its name, sample lines in rising sizes, and the
@@ -2448,6 +2558,8 @@ function updateStatus() {
     $('st-smooth').hidden = !(image && state.ext !== 'svg');   // a vector picture has no pixels to enlarge
     $('st-smooth').textContent = SMOOTH_NAMES[state.smooth];
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
+    $('st-shape').hidden = !(file && state.pane === 'material');
+    $('st-shape').textContent = MATERIAL_SHAPES[state.materialShape];
     $('st-autoplay').classList.toggle('on', state.autoplay);
     $('st-model').hidden = !(file && state.pane === 'model' && model && model.modes.length > 1);
     const rigged = file && state.pane === 'model' && model;
@@ -2545,14 +2657,15 @@ const SCALE_NAMES = { zoom: 'Zoom', fit: 'Fit', fill: 'Fill' };
 $('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SCALE_NAMES).map(scale => ({ label: SCALE_NAMES[scale], on: state.scaleChosen === scale, pick: () => setScale(scale) }))));
 const SMOOTH_NAMES = { auto: 'Auto', nearest: 'Nearest', bilinear: 'Bilinear', bicubic: 'Bicubic' };
 $('st-smooth').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SMOOTH_NAMES).map(smooth => ({ label: SMOOTH_NAMES[smooth], on: state.smooth === smooth, pick: () => setSmooth(smooth) }))));
+$('st-shape').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(MATERIAL_SHAPES).map(shape => ({ label: MATERIAL_SHAPES[shape], on: state.materialShape === shape, pick: () => setMaterialShape(shape) }))));
 const MODE_NAMES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
 $('st-model').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.modes.map(mode => ({ label: MODE_NAMES[mode], on: mode === state.modelMode, pick: () => setModelMode(mode) })) : []));
 // The camera: turning about the model, or flying through it.
-$('st-fly').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [false, true].map(fly => ({ label: fly ? 'Fly' : 'Orbit', on: model.flying() === fly, pick: () => {
+$('st-fly').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [...[false, true].map(fly => ({ label: fly ? 'Fly' : 'Orbit', on: model.flying() === fly, pick: () => {
     model.setFly(fly);
     store.set('model.fly', fly ? '1' : '0');
     updateStatus();
-} }))));
+} })), { label: 'Recenter', pick: () => model.home() }]));
 // What is drawn besides the model, and of a rigged one.
 $('st-show').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [
     { label: `Grid (${model.gridStep})`, on: state.showGrid, stay: true, pick: () => setModelGuides(!state.showGrid, state.showAxes) },
@@ -2566,7 +2679,7 @@ $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
     const choose = index => () => {
         if (index === blockPick.index) return;
         blockPick.index = index;
-        modelView = null;   // another thing to look at: its own first view
+        keepModelView = true;   // the camera stays where it is (Recenter brings the model into view)
         render();
     };
     return [...(model.allItems && model.items.length > 1 ? [

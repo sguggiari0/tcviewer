@@ -1906,10 +1906,28 @@ DWORD WINAPI ThumbThread(void*) {
 
 // The thumbnail of a file, or null if the plugin has none to offer (then Total Commander
 // shows what it has itself: Windows' thumbnail, or the icon). Called on any thread.
+// Whether a file is text the plugin shows as such (code, Markdown, a table, ...): it gets a
+// sheet of paper with the sign of its kind as thumbnail. Not what Windows or the page has a
+// picture of its own for.
+bool IsPlainText(const wchar_t* path) {
+    if (HasExtension(path, {L".svg", L".rtf", L".pdf", L".html", L".htm", L".url", L".lnk"})) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BYTE head[4096];
+    DWORD n = 0;
+    const bool ok = ReadFile(h, head, sizeof(head), &n, nullptr);
+    CloseHandle(h);
+    if (!ok) return false;
+    const bool utf16 = n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
+    const bool pdf = n >= 5 && !memcmp(head, "%PDF-", 5);
+    return utf16 || (!pdf && !memchr(head, 0, n));
+}
+
 HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
     WIN32_FILE_ATTRIBUTE_DATA info;
-    if (!file || width < 8 || height < 8 || !(IsModel(file) || HasExtension(file, {L".psd", L".psb"}))) return nullptr;
+    if (!file || width < 8 || height < 8) return nullptr;
     if (!GetFileAttributesExW(file, GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return nullptr;
+    if (!(IsModel(file) || HasExtension(file, {L".psd", L".psb"}) || IsPlainText(file))) return nullptr;
     if (((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) > (64ull << 20)) return nullptr;   // would take too long
     auto request = std::make_shared<ThumbRequest>();
     request->path = PlainPath(file);

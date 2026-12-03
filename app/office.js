@@ -853,16 +853,194 @@ async function renderDocx(buffer, urls, load) {
     return { pages: [rendition], info: words(countWords([rendition])) };
 }
 
+// --- formulas -----------------------------------------------------------------------------
+// A workbook written by a program that is no spreadsheet can hold formulas without their
+// results (a spreadsheet stores both). The common ones are worked out here: numbers, texts,
+// cells and ranges of the same sheet, + - * / ^ & and comparisons, and the functions below.
+// A formula with anything else in it is left alone, and is then shown as it is written.
+
+const FORMULA_TOKEN = /\s*(?:(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)|"((?:[^"]|"")*)"|([A-Za-z_][\w.]*)\s*\(|(\$?[A-Za-z]{1,3}\$?\d+)(?::(\$?[A-Za-z]{1,3}\$?\d+))?(?![\w!(])|(TRUE|FALSE)(?![\w!(])|(<=|>=|<>|[-+*\/^&=<>(),;%]))/iy;
+
+// As a number: a text that is none is an error, an empty cell counts as 0.
+const formulaNumber = value => {
+    if (typeof value === 'number') return value;
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    if (value === null || value === '') return 0;
+    if (typeof value === 'string' && value.trim() !== '' && !isNaN(value)) return Number(value);
+    throw new Error('not a number');
+};
+const formulaText = value => value === null ? '' : typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : String(value);
+// The numbers among the arguments: of a range only its numbers, of a single value what it is as a number.
+const formulaNumbers = args => args.flatMap(arg => Array.isArray(arg) ? arg.filter(value => typeof value === 'number') : [formulaNumber(arg)]);
+const one = value => Array.isArray(value) ? (value.length === 1 ? value[0] : (() => { throw new Error('a range where one value is needed'); })()) : value;
+const FORMULA_FUNCTIONS = {
+    SUM: args => formulaNumbers(args).reduce((sum, n) => sum + n, 0),
+    PRODUCT: args => formulaNumbers(args).reduce((product, n) => product * n, 1),
+    AVERAGE: args => { const numbers = formulaNumbers(args); if (!numbers.length) throw new Error('nothing to average'); return numbers.reduce((sum, n) => sum + n, 0) / numbers.length; },
+    MIN: args => { const numbers = formulaNumbers(args); return numbers.length ? Math.min(...numbers) : 0; },
+    MAX: args => { const numbers = formulaNumbers(args); return numbers.length ? Math.max(...numbers) : 0; },
+    MEDIAN: args => { const numbers = formulaNumbers(args).sort((a, b) => a - b), middle = numbers.length >> 1; if (!numbers.length) throw new Error('nothing there'); return numbers.length % 2 ? numbers[middle] : (numbers[middle - 1] + numbers[middle]) / 2; },
+    COUNT: args => formulaNumbers(args.map(arg => Array.isArray(arg) ? arg : typeof arg === 'number' ? arg : [])).length,
+    COUNTA: args => args.flat().filter(value => value !== null && value !== '').length,
+    ROUND: args => { const factor = 10 ** formulaNumber(one(args[1] ?? 0)), n = formulaNumber(one(args[0])); return Math.sign(n) * Math.round(Math.abs(n) * factor + 1e-9) / factor; },
+    ABS: args => Math.abs(formulaNumber(one(args[0]))),
+    INT: args => Math.floor(formulaNumber(one(args[0]))),
+    SQRT: args => { const n = formulaNumber(one(args[0])); if (n < 0) throw new Error('root of a negative number'); return Math.sqrt(n); },
+    POWER: args => formulaNumber(one(args[0])) ** formulaNumber(one(args[1])),
+    MOD: args => { const n = formulaNumber(one(args[0])), d = formulaNumber(one(args[1])); if (!d) throw new Error('division by zero'); return n - d * Math.floor(n / d); },
+    IF: args => formulaNumber(one(args[0])) ? one(args[1] ?? true) : one(args[2] ?? false),
+    AND: args => args.flat().every(value => formulaNumber(value) !== 0),
+    OR: args => args.flat().some(value => formulaNumber(value) !== 0),
+    NOT: args => !formulaNumber(one(args[0])),
+    CONCATENATE: args => args.flat().map(formulaText).join(''),
+    CONCAT: args => args.flat().map(formulaText).join(''),
+    LEN: args => formulaText(one(args[0])).length,
+    UPPER: args => formulaText(one(args[0])).toUpperCase(),
+    LOWER: args => formulaText(one(args[0])).toLowerCase(),
+    TRIM: args => formulaText(one(args[0])).trim().replace(/ +/g, ' '),
+};
+
+// The value of a formula (without its "="). cell(address) gives the value of a cell,
+// range(from, to) those of a range; anything not understood throws.
+function formulaValue(text, cell, range) {
+    const tokens = [];
+    FORMULA_TOKEN.lastIndex = 0;
+    while (FORMULA_TOKEN.lastIndex < text.length) {
+        if (!text.slice(FORMULA_TOKEN.lastIndex).trim()) break;
+        const match = FORMULA_TOKEN.exec(text);
+        if (!match) throw new Error('not understood');
+        if (match[1] !== undefined) tokens.push({ number: Number(match[1]) });
+        else if (match[2] !== undefined) tokens.push({ text: match[2].replace(/""/g, '"') });
+        else if (match[3] !== undefined) tokens.push({ call: match[3].toUpperCase() });
+        else if (match[4] !== undefined) tokens.push({ from: match[4].replace(/\$/g, '').toUpperCase(), to: match[5] && match[5].replace(/\$/g, '').toUpperCase() });
+        else if (match[6] !== undefined) tokens.push({ truth: match[6].toUpperCase() === 'TRUE' });
+        else tokens.push({ sign: match[7] });
+    }
+    let at = 0;
+    const sign = () => tokens[at] && tokens[at].sign;
+    const expect = wanted => { if (sign() !== wanted) throw new Error('not understood'); at++; };
+    const compare = (a, b) => typeof a === 'string' || typeof b === 'string' ? formulaText(a).toLowerCase().localeCompare(formulaText(b).toLowerCase()) : formulaNumber(a) - formulaNumber(b);
+    // From the loosest to the tightest: comparison, &, + -, * /, ^, a sign in front, % behind.
+    const comparison = () => {
+        let left = joined();
+        for (let s = sign(); ['=', '<>', '<', '>', '<=', '>='].includes(s); s = sign()) {
+            at++;
+            const order = compare(one(left), one(joined()));
+            left = s === '=' ? order === 0 : s === '<>' ? order !== 0 : s === '<' ? order < 0 : s === '>' ? order > 0 : s === '<=' ? order <= 0 : order >= 0;
+        }
+        return left;
+    };
+    const joined = () => {
+        let left = sum();
+        while (sign() === '&') { at++; left = formulaText(one(left)) + formulaText(one(sum())); }
+        return left;
+    };
+    const sum = () => {
+        let left = product();
+        for (let s = sign(); s === '+' || s === '-'; s = sign()) { at++; const right = formulaNumber(one(product())); left = s === '+' ? formulaNumber(one(left)) + right : formulaNumber(one(left)) - right; }
+        return left;
+    };
+    const product = () => {
+        let left = power();
+        for (let s = sign(); s === '*' || s === '/'; s = sign()) {
+            at++;
+            const right = formulaNumber(one(power()));
+            if (s === '/' && !right) throw new Error('division by zero');
+            left = s === '*' ? formulaNumber(one(left)) * right : formulaNumber(one(left)) / right;
+        }
+        return left;
+    };
+    const power = () => {
+        let left = signed();
+        while (sign() === '^') { at++; left = formulaNumber(one(left)) ** formulaNumber(one(signed())); }
+        return left;
+    };
+    const signed = () => {
+        if (sign() === '-') { at++; return -formulaNumber(one(signed())); }
+        if (sign() === '+') { at++; return formulaNumber(one(signed())); }
+        let value = single();
+        while (sign() === '%') { at++; value = formulaNumber(one(value)) / 100; }
+        return value;
+    };
+    const single = () => {
+        const token = tokens[at++];
+        if (!token) throw new Error('not understood');
+        if ('number' in token) return token.number;
+        if ('text' in token) return token.text;
+        if ('truth' in token) return token.truth;
+        if ('from' in token) return token.to ? range(token.from, token.to) : cell(token.from);
+        if ('call' in token) {
+            if (!Object.hasOwn(FORMULA_FUNCTIONS, token.call)) throw new Error('a function not known here: ' + token.call);
+            const args = [];
+            if (sign() === ')') at++;
+            else for (;;) {
+                args.push(comparison());
+                if (sign() === ')') { at++; break; }
+                if (sign() !== ',' && sign() !== ';') throw new Error('not understood');
+                at++;
+            }
+            return FORMULA_FUNCTIONS[token.call](args);
+        }
+        if (token.sign === '(') { const value = comparison(); expect(')'); return value; }
+        throw new Error('not understood');
+    };
+    const value = one(comparison());
+    if (at < tokens.length) throw new Error('not understood');
+    if (typeof value === 'number' && !isFinite(value)) throw new Error('not a finite number');
+    return value;
+}
+
+// Gives the cells of a sheet (as SheetJS reads it) that hold a formula without a result their value.
+function evaluateFormulas(XLSX, sheet) {
+    const unknown = cell => cell.f && (cell.t === 'z' || cell.v === undefined || cell.v === '');   // 'z': a stub, as the library keeps a formula with an empty result
+    const results = new Map(), underway = new Set();
+    const valueOf = address => {
+        const cell = sheet[address];
+        if (!cell) return null;
+        if (!unknown(cell)) return cell.t === 'n' || cell.t === 'b' || cell.t === 's' ? cell.v : cell.w ?? null;
+        if (!results.has(address)) {
+            if (underway.has(address)) throw new Error('a formula that needs its own result');
+            underway.add(address);
+            let result;
+            try { result = formulaValue(cell.f, valueOf, rangeOf); } catch (e) { result = e instanceof Error ? e : new Error(String(e)); }
+            underway.delete(address);
+            results.set(address, result);
+        }
+        const result = results.get(address);
+        if (result instanceof Error) throw result;
+        return result;
+    };
+    const rangeOf = (from, to) => {
+        const a = XLSX.utils.decode_cell(from), b = XLSX.utils.decode_cell(to), values = [];
+        const top = Math.min(a.r, b.r), bottom = Math.max(a.r, b.r), left = Math.min(a.c, b.c), right = Math.max(a.c, b.c);
+        if ((bottom - top + 1) * (right - left + 1) > 1000000) throw new Error('a range too large');
+        for (let r = top; r <= bottom; r++) for (let c = left; c <= right; c++) values.push(valueOf(XLSX.utils.encode_cell({ r, c })));
+        return values;
+    };
+    const found = [];
+    for (const address in sheet) {
+        if (address[0] === '!' || !unknown(sheet[address])) continue;
+        try { found.push([sheet[address], valueOf(address)]); } catch {}   // stays a formula, shown as written
+    }
+    for (const [cell, value] of found) {   // only now: until here a cell without a value is one still to be worked out
+        delete cell.w;
+        if (typeof value === 'number') Object.assign(cell, { t: 'n', v: +value.toPrecision(15) });
+        else if (typeof value === 'boolean') Object.assign(cell, { t: 'b', v: value });
+        else Object.assign(cell, { t: 's', v: formulaText(value), w: formulaText(value) });
+    }
+}
+
 async function readWorkbook(buffer, urls, load) {
     await load('vendor/xlsx/xlsx.mini.min.js');
-    const book = XLSX.read(buffer, { type: 'array', cellFormula: true });
+    const book = XLSX.read(buffer, { type: 'array', cellFormula: true, sheetStubs: true });   // stubs: a formula stored with an empty result is kept
     const sheets = [];
     book.SheetNames.forEach((name, i) => {
         const sheet = book.Sheets[name];
         if (book.Workbook?.Sheets?.[i]?.Hidden || !sheet) return;
-        for (const key in sheet) {   // a formula never calculated has no value: show the formula
+        evaluateFormulas(XLSX, sheet);   // formulas stored without their results: worked out, where they can be
+        for (const key in sheet) {   // what is left of them is shown as written
             const cell = sheet[key];
-            if (key[0] !== '!' && cell.f && (cell.v === undefined || cell.v === '')) Object.assign(cell, { t: 's', v: '=' + cell.f, w: '=' + cell.f });
+            if (key[0] !== '!' && cell.f && (cell.t === 'z' || cell.v === undefined || cell.v === '')) Object.assign(cell, { t: 's', v: '=' + cell.f, w: '=' + cell.f });
         }
         let rows = [];
         if (sheet['!ref']) {   // the range the sheet claims, cut to what can be shown
