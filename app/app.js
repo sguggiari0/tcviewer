@@ -78,6 +78,7 @@ const state = {
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, checker: true, shownZoom: 1,
     scale: 'zoom',   // how an image is sized: zoom (by state.zoom) | fit (shrunk to the view if larger) | fill (as large as the view lets it be)
+    scaleChosen: 'zoom',   // the sizing chosen in the status bar, which the next image gets; `scale` differs from it while a fitted or filled image is zoomed by hand
     smooth: 'auto',   // how an enlarged image is drawn: auto (smooth, pixels from 200 %) | nearest | bilinear | bicubic
     info: '',
 };
@@ -485,6 +486,7 @@ async function showImage() {
     // opened again): the zoom chosen, or fitting, or filling the view.
     state.zoom = Number(store.get('image.zoom')) || 1;
     state.scale = store.get('image.scale') || (store.get('image.fit') === '1' || hostFit ? 'fit' : 'zoom');
+    state.scaleChosen = state.scale;
     state.checker = store.get('image.checker') !== '0';
     state.smooth = SMOOTH_NAMES[store.get('image.smooth')] ? store.get('image.smooth') : 'auto';
     state.image.animated = !!info && info.frames > 1 && state.ext !== 'ico';
@@ -524,8 +526,8 @@ function zoomImage(step, x, y) {
     const fx = (x - before.left) / before.width, fy = (y - before.top) / before.height;
     state.scale = 'zoom';
     state.zoom = next;
-    store.set('image.scale', 'zoom');
-    store.set('image.zoom', String(next));
+    // Zooming into a fitted or filled picture is for this picture: the next one is fitted or filled again.
+    if (state.scaleChosen === 'zoom') store.set('image.zoom', String(next));
     layoutImage();
     const after = picture.getBoundingClientRect();
     box.scrollBy(after.left + fx * after.width - x, after.top + fy * after.height - y);
@@ -534,7 +536,7 @@ function zoomImage(step, x, y) {
 // scale: 'fit' (shrink a larger picture to the view), 'fill' (make it as large as the view, also
 // a smaller one) or 'zoom' (back to 100 %).
 function setScale(scale) {
-    state.scale = scale;
+    state.scale = state.scaleChosen = scale;
     store.set('image.scale', scale);
     if (scale === 'zoom') {
         state.zoom = 1;
@@ -2442,7 +2444,7 @@ function updateStatus() {
     $('st-checker').hidden = !(image && state.image.transparent);
     $('st-checker').classList.toggle('on', state.checker);
     $('st-scale').hidden = $('st-zoom').hidden = !image;
-    $('st-scale').textContent = SCALE_NAMES[state.scale];
+    $('st-scale').textContent = SCALE_NAMES[state.scaleChosen];
     $('st-smooth').hidden = !(image && state.ext !== 'svg');   // a vector picture has no pixels to enlarge
     $('st-smooth').textContent = SMOOTH_NAMES[state.smooth];
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
@@ -2540,7 +2542,7 @@ window.addEventListener('pointerdown', e => { if (menuOwner && !e.target.closest
 window.addEventListener('blur', closeMenu);
 
 const SCALE_NAMES = { zoom: 'Zoom', fit: 'Fit', fill: 'Fill' };
-$('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SCALE_NAMES).map(scale => ({ label: SCALE_NAMES[scale], on: state.scale === scale, pick: () => setScale(scale) }))));
+$('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SCALE_NAMES).map(scale => ({ label: SCALE_NAMES[scale], on: state.scaleChosen === scale, pick: () => setScale(scale) }))));
 const SMOOTH_NAMES = { auto: 'Auto', nearest: 'Nearest', bilinear: 'Bilinear', bicubic: 'Bicubic' };
 $('st-smooth').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SMOOTH_NAMES).map(smooth => ({ label: SMOOTH_NAMES[smooth], on: state.smooth === smooth, pick: () => setSmooth(smooth) }))));
 const MODE_NAMES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };

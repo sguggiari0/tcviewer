@@ -75,7 +75,7 @@ the display scaling. A picture larger than the view can be dragged or scrolled. 
 has a list for how the picture is sized: **Zoom** (100 %, or as zoomed by hand), **Fit** (a
 larger picture is shrunk to the view; Lister's own "fit to window" option switches it too) and
 **Fill** (as large as the view allows, also a smaller picture). What is chosen holds for the
-pictures looked at next, until it is changed (a click on the percentage goes back to 100 %).
+pictures looked at next, until it is changed (a click on the percentage goes back to 100 %). A fitted or filled picture can still be zoomed to look at a detail; the next picture is fitted or filled again, while in Zoom the zoom chosen by hand stays.
 A second list says how an enlarged picture is drawn: **Auto** (smooth, and as single pixels
 from 200 %), **Nearest** (every pixel a square), **Bilinear** or **Bicubic**.
 Transparent areas get a
