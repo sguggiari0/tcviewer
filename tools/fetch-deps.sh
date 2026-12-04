@@ -163,14 +163,14 @@ mkdir -p "$VENDOR/occt"
 O="$DL/occt-import-js/x/package"
 cp "$O/dist/occt-import-js.js" "$O/dist/occt-import-js.wasm" "$O"/LICENSE* "$VENDOR/occt/"
 
-# The icons of kinds of file, for the thumbnails and the file lists: one look for all of them.
-# They are those of the Material Icon Theme; only the
-# ones app/app.js names (FILE_SIGNS, FILE_WHOLES) are taken.
+# Thumbnails of text and code files: a sheet of paper with the sign of the language on it.
+# The signs are those of the Material Icon Theme (one style for all languages); only the
+# ones app/app.js names (FILE_SIGNS) are taken.
 npm material-icon-theme "$MATERIAL_ICONS_VER"
 mkdir -p "$VENDOR/file-icons"
 M="$DL/material-icon-theme/x/package"
 cp "$M"/LICENSE* "$VENDOR/file-icons/"
-for icon in $(grep -oE "^const FILE_(SIGNS|WHOLES) = .*" "$ROOT/app/app.js" | grep -o "[a-z0-9_'-]*: '" | tr -d "': " | sort -u); do
+for icon in $(grep -o "^const FILE_SIGNS = .*" "$ROOT/app/app.js" | grep -o "[a-z0-9_']*: '" | tr -d "': " | sort -u); do
   if [ -f "$M/icons/$icon.svg" ]; then cp "$M/icons/$icon.svg" "$VENDOR/file-icons/"; else echo "file-icons: no icon named $icon"; fi
 done
 

@@ -2110,31 +2110,108 @@ $('st-find').addEventListener('keydown', e => {
 
 // --- thumbnails (for Total Commander's thumbnail view) --------------------------
 
-// --- the icons of kinds of file ---------------------------------------------------------
-// One look for every file, whatever programs are installed: the icons of the Material Icon
-// Theme (vendor/file-icons), in the thumbnail view and, as icon files, in the file lists.
-//
-//   text (writing, code, settings, tables)   the pack's file, with the sign of the kind in front
-//   anything else that has an icon           the pack's icon of the kind by itself: a folder with
-//                                            an archive in it, a disc, a clapperboard, a note, ...
-//   any other file                           the pack's file, plain
-//   a folder                                 the pack's folder
-//
-// By sign, the kinds of file that carry it: extensions, or whole names of files without one.
-// (Each of the two is one line: tools/fetch-deps.sh takes the names of the icons to copy from them.)
-const FILE_SIGNS = { python: 'py pyw', javascript: 'js mjs cjs', typescript: 'ts mts', react: 'jsx', react_ts: 'tsx', json: 'json jsonc json5', yaml: 'yaml yml', xml: 'xml xsd xsl', html: 'html htm', css: 'css', sass: 'scss sass', less: 'less', markdown: 'md markdown', cpp: 'cpp cc cxx', c: 'c', h: 'h', hpp: 'hpp hh hxx', csharp: 'cs', java: 'java', go: 'go', rust: 'rs', lua: 'lua', luau: 'luau', powershell: 'ps1 psm1 psd1', console: 'sh bash zsh bat cmd', database: 'sql', docker: 'dockerfile', settings: 'ini cfg conf properties', toml: 'toml', document: 'txt text', log: 'log', php: 'php', ruby: 'rb', swift: 'swift', kotlin: 'kt kts', vue: 'vue', svelte: 'svelte', git: 'gitignore gitattributes gitmodules', makefile: 'makefile mk', cmake: 'cmake', r: 'r', dart: 'dart', perl: 'pl pm', scala: 'scala', haskell: 'hs', table: 'csv tsv', tex: 'tex', diff: 'diff patch', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', julia: 'jl', elixir: 'ex exs', erlang: 'erl', clojure: 'clj', fsharp: 'fs fsx', visualstudio: 'sln vcxproj csproj', gradle: 'gradle', assembly: 'asm s', shader: 'glsl hlsl vert frag', proto: 'proto', graphql: 'graphql gql', terraform: 'tf', nix: 'nix', vim: 'vim', certificate: 'license', readme: 'readme', changelog: 'changelog', svg: 'svg' };
-const FILE_WHOLES = { 'folder-archive': 'zip cbz 7z rar tar gz tgz bz2 xz cab', disc: 'iso img', video: 'mp4 m4v webm mov mkv ogv avi wmv mpg mpeg', audio: 'mp3 wav flac ogg oga opus m4a aac weba wma mid midi', image: 'png apng jpg jpeg jfif gif bmp ico webp avif tif tiff heic heif jxr wdp psd psb', font: 'ttf otf woff woff2', '3d': 'obj stl ply gltf glb fbx dae 3mf 3ds usd usda usdc usdz x3d x wrl step stp blocks blend abc', pdf: 'pdf', word: 'docx docm doc odt rtf', powerpoint: 'pptx pptm ppt odp', table: 'xlsx xlsm xls ods', file: '', folder: '' };
-const FILE_ICONS = {}, FILE_WHOLE_ICONS = {};   // kind of file -> the sign in front of the file; -> the icon by itself
-for (const [sign, kinds] of Object.entries(FILE_SIGNS)) for (const kind of kinds.split(' ').filter(Boolean)) FILE_ICONS[kind] = sign;
-for (const [sign, kinds] of Object.entries(FILE_WHOLES)) for (const kind of kinds.split(' ').filter(Boolean)) FILE_WHOLE_ICONS[kind] = sign;
+// Text and code files get a sheet of paper as thumbnail, with the sign of their kind on it: one
+// style for all of them, whatever programs are installed. The signs are those of the Material
+// Icon Theme (vendor/file-icons), by extension or, for a file without one, by its whole name.
+// (FILE_SIGNS is one line: tools/fetch-deps.sh takes the names of the signs to copy from it.)
+const FILE_SIGNS = { python: 'py pyw', javascript: 'js mjs cjs', typescript: 'ts mts', react: 'jsx', react_ts: 'tsx', json: 'json jsonc json5', yaml: 'yaml yml', xml: 'xml xsd xsl', html: 'html htm', css: 'css', sass: 'scss sass', less: 'less', markdown: 'md markdown', cpp: 'cpp cc cxx', c: 'c', h: 'h', hpp: 'hpp hh hxx', csharp: 'cs', java: 'java', go: 'go', rust: 'rs', lua: 'lua', luau: 'luau', powershell: 'ps1 psm1 psd1', console: 'sh bash zsh bat cmd', database: 'sql', docker: 'dockerfile', settings: 'ini cfg conf properties', toml: 'toml', document: 'txt text', log: 'log', php: 'php', ruby: 'rb', swift: 'swift', kotlin: 'kt kts', vue: 'vue', svelte: 'svelte', git: 'gitignore gitattributes gitmodules', makefile: 'makefile mk', cmake: 'cmake', r: 'r', dart: 'dart', perl: 'pl pm', scala: 'scala', haskell: 'hs', table: 'csv tsv', tex: 'tex', diff: 'diff patch', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', julia: 'jl', elixir: 'ex exs', erlang: 'erl', clojure: 'clj', fsharp: 'fs fsx', visualstudio: 'sln vcxproj csproj', gradle: 'gradle', assembly: 'asm s', shader: 'glsl hlsl vert frag', proto: 'proto', graphql: 'graphql gql', terraform: 'tf', nix: 'nix', vim: 'vim', certificate: 'license', readme: 'readme', changelog: 'changelog', svg: 'svg', pdf: 'pdf', image: 'png apng jpg jpeg jfif gif bmp ico webp avif tif tiff heic heif jxr wdp psd psb', video: 'mp4 m4v webm mov mkv ogv avi wmv mpg mpeg', audio: 'mp3 wav flac ogg oga opus m4a aac weba wma mid midi', font: 'ttf otf woff woff2', '3d': 'obj stl ply gltf glb fbx dae 3mf 3ds usd usda usdc usdz x3d x wrl step stp blocks blend abc' };
+const FILE_ICONS = {};   // kind of file (its extension, or its whole name) -> sign
+for (const [sign, kinds] of Object.entries(FILE_SIGNS)) for (const kind of kinds.split(' ')) FILE_ICONS[kind] = sign;
 const FILE_NAMES = { dockerfile: 'Dockerfile', makefile: 'Makefile', license: 'LICENSE', readme: 'README', changelog: 'CHANGELOG' };   // kinds that are whole names
-// For tools/make-file-icons.sh: the kinds of file as masks, each with its icon file ("*.py python", "*.mp4 whole-video"), one per line.
-const fileMasks = () => [...Object.entries(FILE_ICONS).map(([kind, sign]) => `${FILE_NAMES[kind] || '*.' + kind} ${sign}`),
-    ...Object.entries(FILE_WHOLE_ICONS).map(([kind, sign]) => `*.${kind} whole-${sign}`),
-    '*. whole-file'].join('\n');   // last: a file without an extension that is none of the names above
+// For tools/make-file-icons.sh: the kinds of file as masks, each with its sign ("*.py python"), one per line.
+const fileMasks = () => Object.entries(FILE_ICONS).map(([kind, sign]) => `${FILE_NAMES[kind] || '*.' + kind} ${sign}`).join('\n');
 
-const iconSigns = new Map();    // name of an icon of the pack -> a promise of its picture (null if there is none)
-const iconThumbs = new Map();   // icon and size -> the finished thumbnail (a data: URL)
+// A sheet of paper with a folded corner stands for a file of text: writing, code, settings. What
+// is not text gets a shape of its own, so that the two are told apart at a glance: a video is a
+// strip of film, a sound a note on a tile, a picture a framed picture, a font a letter on a
+// tile, a 3D model a cube, a PDF a coloured page. (Archives, disc images, Office files, programs
+// and folders keep the icons Total Commander shows for them.) By sign; a sign that is not here
+// goes on the sheet.
+const FILE_BASES = { video: 'video', audio: 'audio', image: 'image', font: 'font', '3d': 'model', pdf: 'pdf' };
+
+// Draws such a shape into the square of this side at (x, y). The numbers are parts of the side.
+function drawBase(context, x, y, side, base) {
+    const X = part => x + part * side, Y = part => y + part * side;
+    const box = (left, top, right, bottom, round, fill) => {
+        context.beginPath();
+        context.roundRect(X(left), Y(top), (right - left) * side, (bottom - top) * side, round * side);
+        context.fillStyle = fill;
+        context.fill();
+    };
+    const shape = (fill, ...points) => {
+        context.beginPath();
+        points.forEach(([px, py], index) => index ? context.lineTo(X(px), Y(py)) : context.moveTo(X(px), Y(py)));
+        context.closePath();
+        context.fillStyle = fill;
+        context.fill();
+    };
+    const round = (cx, cy, radius, fill, flat = 1) => {
+        context.beginPath();
+        context.ellipse(X(cx), Y(cy), radius * side, radius * side * flat, 0, 0, Math.PI * 2);
+        context.fillStyle = fill;
+        context.fill();
+    };
+    if (base === 'video') {   // a frame of film, with its holes, and "play"
+        box(0.03, 0.16, 0.97, 0.84, 0.07, '#ef7f1a');
+        for (const edge of [0.07, 0.83]) for (let hole = 0; hole < 3; hole++) box(edge, 0.24 + hole * 0.2, edge + 0.1, 0.36 + hole * 0.2, 0.02, '#ffe2c2');
+        shape('#ffffff', [0.39, 0.32], [0.39, 0.68], [0.67, 0.5]);
+    } else if (base === 'audio') {   // a note on a tile
+        box(0.09, 0.07, 0.91, 0.93, 0.15, '#e5484d');
+        box(0.55, 0.22, 0.63, 0.68, 0, '#ffffff');
+        shape('#ffffff', [0.63, 0.22], [0.8, 0.31], [0.8, 0.45], [0.63, 0.36]);
+        round(0.47, 0.68, 0.15, '#ffffff', 0.78);
+    } else if (base === 'image') {   // a picture in its frame: sky, sun, hills
+        box(0.03, 0.13, 0.97, 0.87, 0.06, '#8f96a0');
+        box(0.07, 0.17, 0.93, 0.83, 0.03, '#ffffff');
+        box(0.12, 0.22, 0.88, 0.78, 0, '#79bdec');
+        round(0.71, 0.37, 0.08, '#ffd84d');
+        shape('#43a047', [0.12, 0.78], [0.36, 0.42], [0.55, 0.66], [0.67, 0.55], [0.88, 0.78]);
+    } else if (base === 'font') {   // a letter on a tile
+        box(0.08, 0.08, 0.92, 0.92, 0.13, '#4f6bdc');
+        Object.assign(context, { font: `700 ${Math.round(side * 0.74)}px Georgia, "Times New Roman", serif`, textAlign: 'center', textBaseline: 'alphabetic', fillStyle: '#ffffff' });
+        context.fillText('A', X(0.5), Y(0.77));
+    } else if (base === 'model') {   // a cube
+        shape('#9ad5f7', [0.5, 0.06], [0.92, 0.28], [0.5, 0.5], [0.08, 0.28]);
+        shape('#49a6e0', [0.08, 0.28], [0.5, 0.5], [0.5, 0.95], [0.08, 0.73]);
+        shape('#2c7dbd', [0.92, 0.28], [0.5, 0.5], [0.5, 0.95], [0.92, 0.73]);
+    } else if (base === 'pdf') {   // a page in the colour of its kind; large enough, it says so
+        box(0.15, 0.05, 0.85, 0.95, 0.08, '#e03b3b');
+        if (side >= 32) {
+            Object.assign(context, { font: `700 ${Math.round(side * 0.27)}px "Segoe UI", sans-serif`, textAlign: 'center', textBaseline: 'middle', fillStyle: '#ffffff' });
+            context.fillText('PDF', X(0.5), Y(0.53));
+        } else {
+            for (const [top, right] of [[0.28, 0.72], [0.45, 0.72], [0.62, 0.58]]) box(0.28, top, right, top + 0.09, 0, '#ffffff');
+        }
+    }
+}
+
+// A sheet of paper, upright, its top right corner folded over, in a square of this side: what
+// the icons of files are drawn on. Returns where a sign goes on it: [left, top, across].
+function drawSheet(context, x, y, side) {
+    const w = Math.round(side * 0.69), h = Math.round(side * 0.875), left = x + Math.floor((side - w) / 2), top = y + Math.floor((side - h) / 2);
+    const fold = Math.max(3, Math.round(side * 0.25)), line = Math.max(1, Math.round(side / 40)), half = line / 2;
+    Object.assign(context, { lineWidth: line, lineJoin: 'miter', strokeStyle: '#8f96a0', fillStyle: '#ffffff' });
+    context.beginPath();
+    context.moveTo(left + half, top + half);
+    context.lineTo(left + w - fold, top + half);
+    context.lineTo(left + w - half, top + fold);
+    context.lineTo(left + w - half, top + h - half);
+    context.lineTo(left + half, top + h - half);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.beginPath();   // the folded corner
+    context.moveTo(left + w - fold, top + half);
+    context.lineTo(left + w - fold, top + fold);
+    context.lineTo(left + w - half, top + fold);
+    context.fillStyle = '#dfe3e8';
+    context.fill();
+    context.stroke();
+    const across = Math.max(8, Math.round(side * 0.56));
+    return [x + Math.round((side - across) / 2), Math.min(top + h - line - across, Math.round(top + h * 0.61 - across / 2)), across];
+}
+const iconSigns = new Map();    // name of a sign -> a promise of its picture (null if there is none)
+const iconThumbs = new Map();   // sign or label, and size -> the finished thumbnail (a data: URL)
 const iconSign = icon => {
     if (!iconSigns.has(icon)) {
         iconSigns.set(icon, new Promise(resolve => {
@@ -2146,44 +2223,65 @@ const iconSign = icon => {
     }
     return iconSigns.get(icon);
 };
-
-// Draws the icon of a kind into the square of this side at (x, y): the icon by itself, or
-// the pack's file with the sign in front of it (a little below the middle: the fold is above).
-async function drawFileIcon(context, x, y, side, sign, whole) {
-    const [back, front] = await Promise.all([iconSign(whole || 'file'), !whole && sign ? iconSign(sign) : null]);
-    context.imageSmoothingQuality = 'high';
-    if (back) context.drawImage(back, x, y, side, side);
-    if (front) {
-        const across = Math.max(8, Math.round(side * 0.5));
-        context.drawImage(front, x + Math.round((side - across) / 2), y + Math.round(side * 0.6 - across / 2), across, across);
-    }
-}
-
-// The icon of a file or a folder as its thumbnail: in the middle, as large as Total Commander
-// draws an icon where there is no thumbnail (size).
-async function fileThumbnail(path, width, height, size, folder) {
-    const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop().toLowerCase(), ext = extensionOf(name);
-    const pick = (map, key) => Object.hasOwn(map, key) ? map[key] : '';
-    const whole = folder ? 'folder' : pick(FILE_WHOLE_ICONS, ext), sign = whole ? '' : pick(FILE_ICONS, ext) || pick(FILE_ICONS, name);
-    const side = Math.min(size || 48, width, height), key = `${whole}|${sign}|${width}|${height}|${side}`;
+let blankSheet = null;   // a promise of Windows' picture of a blank sheet (the plugin hands it over with every request)
+// size: how large Total Commander draws an icon where there is no thumbnail; the sheet is drawn
+// as large, in the middle, so that it looks like the files that are shown with their icon.
+async function fileThumbnail(path, width, height, size, blank) {
+    const name = path.slice(path.lastIndexOf('\\') + 1).toLowerCase(), ext = extensionOf(name);
+    const icon = (Object.hasOwn(FILE_ICONS, ext) && FILE_ICONS[ext]) || (Object.hasOwn(FILE_ICONS, name) && FILE_ICONS[name]) || '';
+    const label = !icon && /^[a-z0-9_+#-]{1,4}$/.test(ext) ? ext.toUpperCase() : '';   // no sign for it: its extension, written out
+    const side = Math.min(size || 48, width, height), key = `${icon}|${label}|${width}|${height}|${side}`;
     if (iconThumbs.has(key)) return iconThumbs.get(key);
-    const canvas = Object.assign(document.createElement('canvas'), { width, height });
-    await drawFileIcon(canvas.getContext('2d'), Math.round((width - side) / 2), Math.round((height - side) / 2), side, sign, whole);
+    if (!blankSheet && blank) {
+        blankSheet = new Promise(resolve => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => resolve(null);
+            image.src = 'data:image/png;base64,' + blank;
+        });
+    }
+    const base = FILE_BASES[icon];   // not text: a shape of its own, no sheet
+    const [sign, sheet] = await Promise.all([icon && !base ? iconSign(icon) : null, base ? null : blankSheet]);
+    const canvas = Object.assign(document.createElement('canvas'), { width, height }), context = canvas.getContext('2d');
+    const x = Math.round((width - side) / 2), y = Math.round((height - side) / 2);
+    context.imageSmoothingQuality = 'high';
+    if (base) {
+        drawBase(context, x, y, side, base);
+    } else if (sheet) {
+        context.drawImage(sheet, x, y, side, side);
+    } else {   // Windows gave none: the sheet drawn here
+        drawSheet(context, x, y, side);
+    }
+    // On the sheet, a little below its middle (the fold is above): the sign, or the extension.
+    if (base) {
+        // nothing more
+    } else if (sign) {
+        const across = Math.round(side * 0.5);
+        context.drawImage(sign, x + Math.round((side - across) / 2), y + Math.round(side * 0.57 - across / 2), across, across);
+    } else if (label) {
+        Object.assign(context, { font: `700 ${Math.max(7, Math.round(side * (label.length > 3 ? 0.17 : 0.21)))}px "Segoe UI", sans-serif`, textAlign: 'center', textBaseline: 'middle', fillStyle: '#5d6979' });
+        context.fillText(label, x + side / 2, y + side * 0.6);
+    }
     const picture = canvas.toDataURL('image/png');
     iconThumbs.set(key, picture);
     return picture;
 }
 
-// For tools/make-file-icons.sh: the icon of a kind as an icon file (.ico, 16 to 48 pixels), in
-// base64: "python" is the file with that sign, "whole-video" that icon by itself. Such files
-// give Total Commander's file lists the same icons (see the README).
+// For tools/make-file-icons.sh: the icon of a kind (its sign on a sheet of paper, or its own shape) as a file (.ico, 16 to 48
+// pixels), in base64. Such files give Total Commander's file lists the same signs (see the README).
 async function iconFile(name) {
-    const whole = name.startsWith('whole-') ? name.slice(6) : '', sign = whole ? '' : name;
-    if (!await iconSign(whole || sign)) return '';
-    const sizes = [16, 20, 24, 32, 48], images = [];
-    for (const size of sizes) {
+    const base = FILE_BASES[name], sign = base ? null : await iconSign(name);
+    if (!sign && !base) return '';
+    const sizes = [16, 20, 24, 32, 48];
+    const images = sizes.map(size => {
         const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size }), context = canvas.getContext('2d', { willReadFrequently: true });
-        await drawFileIcon(context, 0, 0, size, sign, whole);
+        context.imageSmoothingQuality = 'high';
+        if (base) {
+            drawBase(context, 0, 0, size, base);
+        } else {
+            const [left, top, across] = drawSheet(context, 0, 0, size);
+            context.drawImage(sign, left, top, across, across);
+        }
         // A bitmap as icon files hold it: a header, the rows from the bottom up as BGRA, and a mask (empty: the alpha says it all).
         const rgba = context.getImageData(0, 0, size, size).data, mask = Math.ceil(size / 32) * 4 * size;
         const bytes = new Uint8Array(40 + size * size * 4 + mask), view = new DataView(bytes.buffer);
@@ -2202,8 +2300,8 @@ async function iconFile(name) {
                 bytes[to + 3] = rgba[from + 3];
             }
         }
-        images.push(bytes);
-    }
+        return bytes;
+    });
     const head = new Uint8Array(6 + 16 * sizes.length), view = new DataView(head.buffer);
     view.setUint16(2, 1, true);
     view.setUint16(4, sizes.length, true);
@@ -2221,8 +2319,6 @@ async function iconFile(name) {
     for (const part of [head, ...images]) for (const byte of part) binary += String.fromCharCode(byte);
     return btoa(binary);
 }
-// For tools/make-file-icons.sh: the names of all icon files there are to make.
-const iconFiles = () => [...Object.keys(FILE_SIGNS), ...Object.keys(FILE_WHOLES).map(sign => 'whole-' + sign)].join(' ');
 
 // Asked by the plugin's thumbnail thread, in a page of its own that shows nothing: draws a
 // small picture of a file and hands it back as a PNG (or as nothing, if there is none to be had).
@@ -2230,9 +2326,7 @@ async function thumbnail(msg) {
     let picture = '';
     try {
         const ext = extensionOf(msg.path);
-        if (msg.folder) {
-            picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, true);
-        } else if (ext === 'svg') {   // a picture: shown as it is, as large as fits
+        if (ext === 'svg') {   // a picture: shown as it is, as large as fits
             const image = new Image();
             image.src = fileUrl(msg.path) + '?thumb' + msg.id;
             const drawn = await image.decode().then(() => true, () => false);
@@ -2242,10 +2336,10 @@ async function thumbnail(msg) {
                 canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
                 picture = canvas.toDataURL('image/png');
             } else {
-                picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, false);
+                picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, msg.blank);
             }
-        } else if (kindOf(ext) !== 'model' && !PHOTOSHOP.test(ext)) {   // no picture of its own: the icon of its kind
-            picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, false);
+        } else if (kindOf(ext) !== 'model' && !PHOTOSHOP.test(ext)) {   // no picture of its own: a sheet of paper with the sign of its kind
+            picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, msg.blank);
         } else if (kindOf(ext) === 'model') {
             picture = await modelThumbnail(msg.path, ext, msg.width, msg.height);
         } else if (PHOTOSHOP.test(ext)) {   // the flattened picture stored in the file, on a checkerboard-free ground
@@ -2987,7 +3081,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, iconFile, iconFiles, fileMasks, FILE_ICONS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, iconFile, fileMasks, FILE_ICONS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

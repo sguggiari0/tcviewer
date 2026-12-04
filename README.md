@@ -203,31 +203,31 @@ is read in one file, `app/blocks-format.js`, which follows its specification sec
 section: the tokens, the keywords (one entry each), and the solids are each in one place.
 
 **File icons.** Every kind of file is to look like a file of its kind, not like the program
-that happens to open it. All icons are those of the
-[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme), as
-they are:
+that happens to open it, and what is text is to be told from what is not at a glance:
 
 | Kind | Icon |
 |---|---|
-| Text: writing, code, settings, tables (CSV), HTML, SVG | The pack's file, with the sign of the kind in front of it (Python, JSON, Markdown, ...) |
-| Archives | A folder with an archive in it |
-| Disc images (`iso`, `img`) | A disc |
-| Video, audio, images, fonts, 3D models, PDF | The pack's icon of the kind: a clapperboard, a note, a picture, a letter, a cube, the PDF sign |
-| Word, PowerPoint and spreadsheet files | The pack's icons of these |
-| Any other file | The pack's file, plain |
-| Folders | The pack's folder |
-| Programs, shortcuts | Their own icons |
+| Text: writing, code, settings, tables, HTML, SVG | A sheet of paper with a folded corner, with the sign of the kind on it (Python, JSON, Markdown, ...; the signs are those of the Material Icon Theme) |
+| Video | A frame of film |
+| Audio | A note on a red tile |
+| Images | A framed picture |
+| Fonts | A letter on a blue tile |
+| 3D models | A cube |
+| PDF | A red page |
+| Folders, archives, disc images, Office files, programs | The icons Total Commander shows for them |
 
 **Thumbnails.** In Total Commander's thumbnail view a file gets a picture of what is in it where
 there is one: a 3D model on a clear ground, from the direction of the first view (with its
 materials and textures if it has any, in plain grey if not); a Photoshop file's flattened
 picture; an SVG file's drawing; and what Windows has (a frame of a video, the cover of a song,
-the first page of a PDF, a line set in a font). Else it gets the icon of its kind from the
-table above, as large as Total Commander draws an icon where there is no thumbnail; so do
-folders. Images and programs keep what Total Commander shows for them. Total Commander keeps
-the thumbnails it once made: a file that still shows an old one gets the new one after
-*Re-load selected thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail cache in
-its settings.
+the first page of a PDF). Else it gets the icon of its kind from the table above, as large as
+Total Commander draws an icon where there is no thumbnail. The sheet of a text file is Windows'
+own picture of a file of no known kind; a text file there is no sign for has its extension
+written on it. Word and PowerPoint files show their document icon, like other Office files
+(Windows' thumbnail of them is a blank page). Images, fonts and programs keep what Total
+Commander shows for them. Total Commander keeps the thumbnails it once made: a file that still
+shows an old one gets the new one after *Re-load selected thumbnails* (`cm_ReloadSelThumbs`) or
+after clearing the thumbnail cache in its settings.
 
 **Icons in the file lists.** The same icons are there for Total Commander's ordinary file
 lists. A lister plugin has no say over those, but Total Commander takes an icon for a kind of
@@ -243,7 +243,7 @@ It adds one entry per kind of file to the `[Associations]` section of `wincmd.in
 (`FilterN=*.py` and `FilterN.icon=<plugin folder>\icons\python.ico`), after keeping a copy of
 the file as `wincmd.ini.before-file-icons`. Such an entry changes the icon only: what opens the
 file stays as it is. Kinds that have an internal association already are left alone, as are
-programs, which keep their own icons. Two things Total Commander does not take from there, so they keep the look of Windows in the lists (not in the thumbnail view): folders, and files with an extension the plugin has no icon for. Run it again after updating the plugin:
+archives, disc images, Office files and programs, which keep their own icons. Run it again after updating the plugin:
 it replaces the entries of the version before. (In the source tree the script is
 `tools/file-icons.sh`; `tools/make-file-icons.sh` makes the icons.)
 
@@ -333,7 +333,7 @@ rest, mostly with existing libraries:
 | Windows' property system and thumbnails, from the plugin | Details, tags and covers of audio and video files |
 | [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) + [JSZip](https://stuk.github.io/jszip/) | Word files |
 | [SheetJS](https://sheetjs.com/) (mini build) | Excel and OpenDocument spreadsheets |
-| [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (the icons used) | The icons of kinds of file, in thumbnails and file lists |
+| [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (the signs used) | Thumbnails of text and code files |
 | [three.js](https://threejs.org/) with its loaders and orbit controls | 3D models |
 | [occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade as WebAssembly, in a worker) | STEP files |
 | Windows' version and icon functions, and readers in the plugin | Programs, zip directories |

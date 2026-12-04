@@ -1654,7 +1654,6 @@ View* FindView(HWND listWin) {
 struct ThumbRequest {
     std::wstring path;
     int width = 0, height = 0, id = 0;
-    bool folder = false;                   // a folder: the page draws the icon of one
     HANDLE done = nullptr;                 // set when `picture` holds the answer
     HBITMAP picture = nullptr;
     std::atomic<bool> abandoned{false};    // the caller gave up waiting: nobody takes the picture
@@ -1681,6 +1680,49 @@ const UINT WM_THUMB_WAKE = WM_APP + 2;
 bool IsModel(const wchar_t* path) {
     return HasExtension(path, {L".blocks", L".stl", L".glb", L".fbx", L".ply", L".3mf", L".3ds", L".obj", L".dae", L".gltf", L".usd", L".usda", L".usdc", L".usdz",
                                L".x3d", L".x", L".wrl", L".step", L".stp"});
+}
+
+// Windows' picture for a file of no known kind (a blank sheet of paper), 256 pixels large, as a
+// PNG in base64; empty if it cannot be had. The thumbnails of text files are drawn on it, so
+// that they look like the files Total Commander shows with their icon.
+const std::wstring& BlankIcon() {
+    static const std::wstring encoded = [] {
+        std::wstring text;
+        SHSTOCKICONINFO stock = {sizeof(stock)};
+        HICON icon = nullptr;
+        if (FAILED(SHGetStockIconInfo(SIID_DOCNOASSOC, SHGSI_ICONLOCATION, &stock)) ||
+            FAILED(SHDefExtractIconW(stock.szPath, stock.iIcon, 0, &icon, nullptr, 256)) || !icon)
+            return text;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICBitmap> bitmap;
+        ComPtr<IWICBitmapEncoder> encoder;
+        ComPtr<IWICBitmapFrameEncode> out;
+        ComPtr<IStream> stream;
+        HGLOBAL memory = nullptr;
+        STATSTG stat = {};
+        const bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+                        SUCCEEDED(wic->CreateBitmapFromHICON(icon, &bitmap)) && SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+                        SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+                        SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) &&
+                        SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(bitmap.Get(), nullptr)) && SUCCEEDED(out->Commit()) &&
+                        SUCCEEDED(encoder->Commit()) && SUCCEEDED(GetHGlobalFromStream(stream.Get(), &memory)) &&
+                        SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME));
+        DestroyIcon(icon);
+        const BYTE* data = ok ? (const BYTE*)GlobalLock(memory) : nullptr;
+        if (!data) return text;
+        static const wchar_t digits[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const size_t size = (size_t)stat.cbSize.QuadPart;
+        for (size_t i = 0; i < size; i += 3) {
+            const unsigned triple = data[i] << 16 | (i + 1 < size ? data[i + 1] << 8 : 0) | (i + 2 < size ? data[i + 2] : 0);
+            text += digits[triple >> 18];
+            text += digits[triple >> 12 & 63];
+            text += i + 1 < size ? digits[triple >> 6 & 63] : L'=';
+            text += i + 2 < size ? digits[triple & 63] : L'=';
+        }
+        GlobalUnlock(memory);
+        return text;
+    }();
+    return encoded;
 }
 
 std::string Base64Decode(const std::wstring& text, size_t from) {
@@ -1757,10 +1799,10 @@ DWORD WINAPI ThumbThread(void*) {
         current->id = ++sequence;
         since = GetTickCount64();
         view.file = current->path;   // what may be read from (see Serve)
-        // With it: how large Total Commander draws an icon in place of a thumbnail (48 pixels, more on a dense screen).
-        PostJson(view, Format(L"{\"type\":\"thumbnail\",\"id\":%d,\"width\":%d,\"height\":%d,\"icon\":%d,\"folder\":%ls,\"path\":", current->id, current->width, current->height,
-                              std::max(48, MulDiv(32, (int)GetDpiForSystem(), 96)), current->folder ? L"true" : L"false") +
-                           Json(current->path) + L"}");
+        // With it: Windows' blank sheet, and how large Total Commander draws an icon in place of a thumbnail (48 pixels, more on a dense screen).
+        PostJson(view, Format(L"{\"type\":\"thumbnail\",\"id\":%d,\"width\":%d,\"height\":%d,\"icon\":%d,\"blank\":\"", current->id, current->width, current->height,
+                              std::max(48, MulDiv(32, (int)GetDpiForSystem(), 96))) +
+                           BlankIcon() + L"\",\"path\":" + Json(current->path) + L"}");
     };
     static auto finish = [](HBITMAP picture) {
         if (!current) return;
@@ -1909,6 +1951,23 @@ DWORD WINAPI ThumbThread(void*) {
 
 // The thumbnail of a file, or null if the plugin has none to offer (then Total Commander
 // shows what it has itself: Windows' thumbnail, or the icon). Called on any thread.
+// Whether a file is text the plugin shows as such (code, Markdown, a table, ...): it gets a
+// sheet of paper with the sign of its kind as thumbnail. Not what Windows or the page has a
+// picture of its own for.
+bool IsPlainText(const wchar_t* path) {
+    if (HasExtension(path, {L".rtf", L".pdf", L".url", L".lnk"})) return false;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BYTE head[4096];
+    DWORD n = 0;
+    const bool ok = ReadFile(h, head, sizeof(head), &n, nullptr);
+    CloseHandle(h);
+    if (!ok) return false;
+    const bool utf16 = n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
+    const bool pdf = n >= 5 && !memcmp(head, "%PDF-", 5);
+    return utf16 || (!pdf && !memchr(head, 0, n));
+}
+
 // How large Total Commander draws an icon in place of a thumbnail: 48 pixels, more on a dense screen.
 int ThumbIconSize() { return std::max(48, MulDiv(32, (int)GetDpiForSystem(), 96)); }
 
@@ -1921,30 +1980,61 @@ HBITMAP ShellPicture(const wchar_t* file, int width, int height, bool icon) {
     return SUCCEEDED(factory->GetImage({width, height}, icon ? SIIGBF_ICONONLY : SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &picture)) ? picture : nullptr;
 }
 
+// A file's icon as a thumbnail: in the middle of a clear picture of the thumbnail's size, as
+// large as Total Commander draws icons there.
+HBITMAP IconThumbnail(const wchar_t* file, int width, int height) {
+    const int side = std::min({ThumbIconSize(), width, height});
+    HBITMAP icon = ShellPicture(file, side, side, true);
+    if (!icon) return nullptr;
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = side;
+    info.bmiHeader.biHeight = -side;   // top down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    std::vector<DWORD> pixels((size_t)side * side);
+    HDC dc = GetDC(nullptr);
+    const bool read = GetDIBits(dc, icon, 0, side, pixels.data(), &info, DIB_RGB_COLORS) == side;
+    ReleaseDC(nullptr, dc);
+    DeleteObject(icon);
+    if (!read) return nullptr;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    void* target = nullptr;
+    HBITMAP picture = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &target, nullptr, 0);
+    if (!picture) return nullptr;
+    memset(target, 0, (size_t)width * height * 4);
+    const int left = (width - side) / 2, top = (height - side) / 2;
+    for (int row = 0; row < side; row++) memcpy((DWORD*)target + (size_t)(top + row) * width + left, pixels.data() + (size_t)row * side, (size_t)side * 4);
+    return picture;
+}
+
 // The thumbnail of a file. Every kind is to look like a file of its kind, not like the program
 // that happens to open it: a picture of what is in it where there is one (a model, an image, a
-// frame of a video), else the icon of its kind, which the page draws (see FILE_SIGNS in app.js).
+// frame of a video), else a sheet of paper with the sign of the kind on it.
 HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
     WIN32_FILE_ATTRIBUTE_DATA info;
     if (!file || width < 8 || height < 8) return nullptr;
-    if (!GetFileAttributesExW(file, GetFileExInfoStandard, &info)) return nullptr;
-    const bool folder = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    const bool drawn = !folder && (IsModel(file) || HasExtension(file, {L".psd", L".psb"}));   // the page draws what is in it
+    if (!GetFileAttributesExW(file, GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return nullptr;
+    const bool drawn = IsModel(file) || HasExtension(file, {L".psd", L".psb"});   // the page draws what is in it
     if (drawn && ((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) > (64ull << 20)) return nullptr;   // would take too long
-    if (!drawn && !folder) {
-        if (IsProgram(file) || HasExtension(file, {L".lnk", L".url"})) return nullptr;   // its own icon
-        // Images: Total Commander draws them itself.
-        if (HasExtension(file, {L".png", L".apng", L".jpg", L".jpeg", L".jfif", L".gif", L".bmp", L".ico", L".webp", L".avif", L".tif", L".tiff",
-                                L".heic", L".heif", L".jxr", L".wdp"}))
+    if (!drawn) {
+        if (IsProgram(file)) return nullptr;   // its own icon
+        // Word and PowerPoint files: Windows' thumbnail of them is a blank page; their icon says more.
+        if (HasExtension(file, {L".docx", L".docm", L".doc", L".pptx", L".pptm", L".ppt", L".odp"})) return IconThumbnail(file, width, height);
+        // What Windows may have a picture of: that one, else the sheet with the sign.
+        // Archives, disc images and the other Office files keep the icon Total Commander shows, whatever is in them.
+        if (IsZipArchive(file) || HasExtension(file, {L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".tbz2", L".xz", L".txz", L".zst", L".cab", L".iso", L".img",
+                                                      L".xlsx", L".xlsm", L".xls", L".ods", L".odt", L".rtf"}))
             return nullptr;
-        // What Windows may have a picture of (a frame, a cover, a first page, a line in the font): that one.
-        // Not of Office files: Windows' picture of a Word or PowerPoint file is a blank page.
-        if (IsMedia(file) || IsOtherVideo(file) || HasExtension(file, {L".pdf", L".wma", L".ttf", L".otf"})) {
+        const bool pictured = IsMedia(file) || IsOtherVideo(file) || HasExtension(file, {L".pdf", L".wma", L".mid", L".midi"});
+        if (pictured) {
             if (HBITMAP picture = ShellPicture(file, std::min(width, 1024), std::min(height, 1024), false)) return picture;
+        } else if (!IsPlainText(file)) {
+            return nullptr;   // an image (Total Commander draws it), or a kind there is no sign for
         }
     }
     auto request = std::make_shared<ThumbRequest>();
-    request->folder = folder;
     request->path = PlainPath(file);
     request->width = std::min(width, 1024);
     request->height = std::min(height, 1024);
