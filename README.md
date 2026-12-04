@@ -202,31 +202,40 @@ rest is shown all the same; a model that cannot be had is drawn as a magenta box
 is read in one file, `app/blocks-format.js`, which follows its specification section by
 section: the tokens, the keywords (one entry each), and the solids are each in one place.
 
-**Thumbnails.** In Total Commander's thumbnail view, 3D models (and Photoshop files) get a
-picture of their own: the model on a clear ground, from the direction of the first view, with
-its materials and textures if it has any and in plain grey if not. Text and code files get a
-sheet of paper with the sign of their kind (Python, JSON, Markdown, ...; the signs are those
-of the Material Icon Theme), or with their extension written on it: one style for all of
-them, whatever programs are installed. The sheet is Windows' own picture of a file of no
-known kind, as large as Total Commander draws an icon where there is no thumbnail. Other kinds keep what Total
-Commander shows for them (Windows' thumbnail, or the icon). Total Commander keeps the thumbnails it once made: a file that still shows an old one
-(an STL file with Windows' own picture, say) gets the new one after *Re-load selected
-thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail cache in its settings.
+**Thumbnails.** In Total Commander's thumbnail view every kind of file is to look like a file
+of its kind, not like the program that happens to open it. A file gets a picture of what is in
+it where there is one: a 3D model on a clear ground, from the direction of the first view (with
+its materials and textures if it has any, in plain grey if not); a Photoshop file's flattened
+picture; an SVG file's drawing; and what Windows has (a frame of a video, the cover of a song,
+the first page of a PDF). Else it gets a sheet of paper with the sign of its kind on it: text
+and code (Python, JSON, Markdown, HTML, ...), and video, audio, archives and PDF files without
+a picture. The signs are those of the Material Icon Theme; a text file there is no sign for has
+its extension written on the sheet. The sheet is Windows' own picture of a file of no known
+kind, as large as Total Commander draws an icon where there is no thumbnail. Word and
+PowerPoint files show their document icon, like other Office files (Windows' thumbnail of them
+is a blank page). Images, fonts and programs keep what Total Commander shows for them. Total
+Commander keeps the thumbnails it once made: a file that still shows an old one gets the new
+one after *Re-load selected thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail
+cache in its settings.
 
-**Icons in the file lists.** The same signs can stand before the names in Total Commander's
-ordinary file lists. A lister plugin has no say there, but Total Commander takes an icon for a
-kind of file from its internal associations, and the plugin comes with the signs as icon files
-(`icons/`). With Total Commander closed, run
+**Icons in the file lists.** The same look is there for Total Commander's ordinary file lists:
+a small sheet of paper with the sign of the kind on it, for text and code, images, video,
+audio, archives, PDF, fonts and 3D models. A lister plugin has no say over those icons, but
+Total Commander takes an icon for a kind of file from its internal associations, and the
+plugin comes with the icons (`icons/`) and a script that enters them. With Total Commander
+closed, run in Git Bash (it comes with Git for Windows), in the plugin's folder:
 
 ```
-tools/file-icons.sh install      # tools/file-icons.sh remove takes them out again
+bash file-icons.sh install      # bash file-icons.sh remove takes them out again
 ```
 
-in this repository. It adds one entry per kind of file to the `[Associations]` section of
-`wincmd.ini` (`FilterN=*.py` and `FilterN.icon=<plugin folder>\icons\python.ico`), after
-keeping a copy of the file as `wincmd.ini.before-file-icons`. Such an entry changes the icon
-only: what opens the file stays as it is. Kinds that have an internal association already
-are left alone.
+It adds one entry per kind of file to the `[Associations]` section of `wincmd.ini`
+(`FilterN=*.py` and `FilterN.icon=<plugin folder>\icons\python.ico`), after keeping a copy of
+the file as `wincmd.ini.before-file-icons`. Such an entry changes the icon only: what opens the
+file stays as it is. Kinds that have an internal association already are left alone, as are
+Office files and programs, which keep their own icons. Run it again after updating the plugin:
+it replaces the entries of the version before. (In the source tree the script is
+`tools/file-icons.sh`; `tools/make-file-icons.sh` makes the icons.)
 
 ### Programs
 

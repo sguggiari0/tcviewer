@@ -1955,7 +1955,7 @@ DWORD WINAPI ThumbThread(void*) {
 // sheet of paper with the sign of its kind as thumbnail. Not what Windows or the page has a
 // picture of its own for.
 bool IsPlainText(const wchar_t* path) {
-    if (HasExtension(path, {L".svg", L".rtf", L".pdf", L".html", L".htm", L".url", L".lnk"})) return false;
+    if (HasExtension(path, {L".rtf", L".pdf", L".url", L".lnk"})) return false;
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     BYTE head[4096];
@@ -1968,12 +1968,69 @@ bool IsPlainText(const wchar_t* path) {
     return utf16 || (!pdf && !memchr(head, 0, n));
 }
 
+// How large Total Commander draws an icon in place of a thumbnail: 48 pixels, more on a dense screen.
+int ThumbIconSize() { return std::max(48, MulDiv(32, (int)GetDpiForSystem(), 96)); }
+
+// What Windows has for a file: its thumbnail (a frame of a video, the cover of a song, the
+// first page of a PDF) no larger than asked for, or its icon. Null if there is none.
+HBITMAP ShellPicture(const wchar_t* file, int width, int height, bool icon) {
+    ComPtr<IShellItemImageFactory> factory;
+    HBITMAP picture = nullptr;
+    if (FAILED(SHCreateItemFromParsingName(file, nullptr, IID_PPV_ARGS(&factory)))) return nullptr;
+    return SUCCEEDED(factory->GetImage({width, height}, icon ? SIIGBF_ICONONLY : SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT, &picture)) ? picture : nullptr;
+}
+
+// A file's icon as a thumbnail: in the middle of a clear picture of the thumbnail's size, as
+// large as Total Commander draws icons there.
+HBITMAP IconThumbnail(const wchar_t* file, int width, int height) {
+    const int side = std::min({ThumbIconSize(), width, height});
+    HBITMAP icon = ShellPicture(file, side, side, true);
+    if (!icon) return nullptr;
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = side;
+    info.bmiHeader.biHeight = -side;   // top down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    std::vector<DWORD> pixels((size_t)side * side);
+    HDC dc = GetDC(nullptr);
+    const bool read = GetDIBits(dc, icon, 0, side, pixels.data(), &info, DIB_RGB_COLORS) == side;
+    ReleaseDC(nullptr, dc);
+    DeleteObject(icon);
+    if (!read) return nullptr;
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    void* target = nullptr;
+    HBITMAP picture = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &target, nullptr, 0);
+    if (!picture) return nullptr;
+    memset(target, 0, (size_t)width * height * 4);
+    const int left = (width - side) / 2, top = (height - side) / 2;
+    for (int row = 0; row < side; row++) memcpy((DWORD*)target + (size_t)(top + row) * width + left, pixels.data() + (size_t)row * side, (size_t)side * 4);
+    return picture;
+}
+
+// The thumbnail of a file. Every kind is to look like a file of its kind, not like the program
+// that happens to open it: a picture of what is in it where there is one (a model, an image, a
+// frame of a video), else a sheet of paper with the sign of the kind on it.
 HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
     WIN32_FILE_ATTRIBUTE_DATA info;
     if (!file || width < 8 || height < 8) return nullptr;
     if (!GetFileAttributesExW(file, GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return nullptr;
-    if (!(IsModel(file) || HasExtension(file, {L".psd", L".psb"}) || IsPlainText(file))) return nullptr;
-    if (((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) > (64ull << 20)) return nullptr;   // would take too long
+    const bool drawn = IsModel(file) || HasExtension(file, {L".psd", L".psb"});   // the page draws what is in it
+    if (drawn && ((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) > (64ull << 20)) return nullptr;   // would take too long
+    if (!drawn) {
+        if (IsProgram(file)) return nullptr;   // its own icon
+        // Word and PowerPoint files: Windows' thumbnail of them is a blank page; their icon says more.
+        if (HasExtension(file, {L".docx", L".docm", L".doc", L".pptx", L".pptm", L".ppt", L".odp"})) return IconThumbnail(file, width, height);
+        // What Windows may have a picture of: that one, else the sheet with the sign.
+        const bool pictured = IsMedia(file) || IsOtherVideo(file) || IsZipArchive(file) ||
+            HasExtension(file, {L".pdf", L".wma", L".mid", L".midi", L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".xz", L".cab", L".iso"});
+        if (pictured) {
+            if (HBITMAP picture = ShellPicture(file, std::min(width, 1024), std::min(height, 1024), false)) return picture;
+        } else if (!IsPlainText(file)) {
+            return nullptr;   // an image (Total Commander draws it), or a kind there is no sign for
+        }
+    }
     auto request = std::make_shared<ThumbRequest>();
     request->path = PlainPath(file);
     request->width = std::min(width, 1024);

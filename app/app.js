@@ -2041,8 +2041,39 @@ $('st-find').addEventListener('keydown', e => {
 // Text and code files get a sheet of paper as thumbnail, with the sign of their kind on it: one
 // style for all of them, whatever programs are installed. The signs are those of the Material
 // Icon Theme (vendor/file-icons), by extension or, for a file without one, by its whole name.
-// (One line: tools/fetch-deps.sh takes the names of the signs to copy from it.)
-const FILE_ICONS = { py: 'python', pyw: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', mts: 'typescript', jsx: 'react', tsx: 'react_ts', json: 'json', jsonc: 'json', json5: 'json', yaml: 'yaml', yml: 'yaml', xml: 'xml', xsd: 'xml', xsl: 'xml', html: 'html', htm: 'html', css: 'css', scss: 'sass', sass: 'sass', less: 'less', md: 'markdown', markdown: 'markdown', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', c: 'c', h: 'h', hpp: 'hpp', hh: 'hpp', hxx: 'hpp', cs: 'csharp', java: 'java', go: 'go', rs: 'rust', lua: 'lua', luau: 'luau', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', sh: 'console', bash: 'console', zsh: 'console', bat: 'console', cmd: 'console', sql: 'database', dockerfile: 'docker', ini: 'settings', cfg: 'settings', conf: 'settings', properties: 'settings', toml: 'toml', txt: 'document', text: 'document', log: 'log', php: 'php', rb: 'ruby', swift: 'swift', kt: 'kotlin', kts: 'kotlin', vue: 'vue', svelte: 'svelte', gitignore: 'git', gitattributes: 'git', gitmodules: 'git', makefile: 'makefile', mk: 'makefile', cmake: 'cmake', r: 'r', dart: 'dart', pl: 'perl', pm: 'perl', scala: 'scala', hs: 'haskell', csv: 'table', tsv: 'table', tex: 'tex', diff: 'diff', patch: 'diff', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', jl: 'julia', ex: 'elixir', exs: 'elixir', erl: 'erlang', clj: 'clojure', fs: 'fsharp', fsx: 'fsharp', sln: 'visualstudio', vcxproj: 'visualstudio', csproj: 'visualstudio', gradle: 'gradle', asm: 'assembly', s: 'assembly', glsl: 'shader', hlsl: 'shader', vert: 'shader', frag: 'shader', proto: 'proto', graphql: 'graphql', gql: 'graphql', tf: 'terraform', nix: 'nix', vim: 'vim', license: 'certificate', readme: 'readme', changelog: 'changelog' };
+// (FILE_SIGNS is one line: tools/fetch-deps.sh takes the names of the signs to copy from it.)
+const FILE_SIGNS = { python: 'py pyw', javascript: 'js mjs cjs', typescript: 'ts mts', react: 'jsx', react_ts: 'tsx', json: 'json jsonc json5', yaml: 'yaml yml', xml: 'xml xsd xsl', html: 'html htm', css: 'css', sass: 'scss sass', less: 'less', markdown: 'md markdown', cpp: 'cpp cc cxx', c: 'c', h: 'h', hpp: 'hpp hh hxx', csharp: 'cs', java: 'java', go: 'go', rust: 'rs', lua: 'lua', luau: 'luau', powershell: 'ps1 psm1 psd1', console: 'sh bash zsh bat cmd', database: 'sql', docker: 'dockerfile', settings: 'ini cfg conf properties', toml: 'toml', document: 'txt text', log: 'log', php: 'php', ruby: 'rb', swift: 'swift', kotlin: 'kt kts', vue: 'vue', svelte: 'svelte', git: 'gitignore gitattributes gitmodules', makefile: 'makefile mk', cmake: 'cmake', r: 'r', dart: 'dart', perl: 'pl pm', scala: 'scala', haskell: 'hs', table: 'csv tsv', tex: 'tex', diff: 'diff patch', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', julia: 'jl', elixir: 'ex exs', erlang: 'erl', clojure: 'clj', fsharp: 'fs fsx', visualstudio: 'sln vcxproj csproj', gradle: 'gradle', assembly: 'asm s', shader: 'glsl hlsl vert frag', proto: 'proto', graphql: 'graphql gql', terraform: 'tf', nix: 'nix', vim: 'vim', certificate: 'license', readme: 'readme', changelog: 'changelog', svg: 'svg', pdf: 'pdf', image: 'png apng jpg jpeg jfif gif bmp ico webp avif tif tiff heic heif jxr wdp psd psb', video: 'mp4 m4v webm mov mkv ogv avi wmv mpg mpeg', audio: 'mp3 wav flac ogg oga opus m4a aac weba wma mid midi', zip: 'zip cbz 7z rar tar gz tgz bz2 xz cab iso', font: 'ttf otf woff woff2', '3d': 'obj stl ply gltf glb fbx dae 3mf 3ds usd usda usdc usdz x3d x wrl step stp blocks blend abc' };
+const FILE_ICONS = {};   // kind of file (its extension, or its whole name) -> sign
+for (const [sign, kinds] of Object.entries(FILE_SIGNS)) for (const kind of kinds.split(' ')) FILE_ICONS[kind] = sign;
+const FILE_NAMES = { dockerfile: 'Dockerfile', makefile: 'Makefile', license: 'LICENSE', readme: 'README', changelog: 'CHANGELOG' };   // kinds that are whole names
+// For tools/make-file-icons.sh: the kinds of file as masks, each with its sign ("*.py python"), one per line.
+const fileMasks = () => Object.entries(FILE_ICONS).map(([kind, sign]) => `${FILE_NAMES[kind] || '*.' + kind} ${sign}`).join('\n');
+
+// A sheet of paper, upright, its top right corner folded over, in a square of this side: what
+// the icons of files are drawn on. Returns where a sign goes on it: [left, top, across].
+function drawSheet(context, x, y, side) {
+    const w = Math.round(side * 0.69), h = Math.round(side * 0.875), left = x + Math.floor((side - w) / 2), top = y + Math.floor((side - h) / 2);
+    const fold = Math.max(3, Math.round(side * 0.25)), line = Math.max(1, Math.round(side / 40)), half = line / 2;
+    Object.assign(context, { lineWidth: line, lineJoin: 'miter', strokeStyle: '#8f96a0', fillStyle: '#ffffff' });
+    context.beginPath();
+    context.moveTo(left + half, top + half);
+    context.lineTo(left + w - fold, top + half);
+    context.lineTo(left + w - half, top + fold);
+    context.lineTo(left + w - half, top + h - half);
+    context.lineTo(left + half, top + h - half);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.beginPath();   // the folded corner
+    context.moveTo(left + w - fold, top + half);
+    context.lineTo(left + w - fold, top + fold);
+    context.lineTo(left + w - half, top + fold);
+    context.fillStyle = '#dfe3e8';
+    context.fill();
+    context.stroke();
+    const across = Math.max(8, Math.round(side * 0.56));
+    return [x + Math.round((side - across) / 2), Math.min(top + h - line - across, Math.round(top + h * 0.61 - across / 2)), across];
+}
 const iconSigns = new Map();    // name of a sign -> a promise of its picture (null if there is none)
 const iconThumbs = new Map();   // sign or label, and size -> the finished thumbnail (a data: URL)
 const iconSign = icon => {
@@ -2079,18 +2110,8 @@ async function fileThumbnail(path, width, height, size, blank) {
     context.imageSmoothingQuality = 'high';
     if (sheet) {
         context.drawImage(sheet, x, y, side, side);
-    } else {   // Windows gave none: a sheet drawn here, upright, its top right corner folded over
-        const w = Math.round(side * 0.66), h = Math.round(side * 0.86), left = x + Math.round((side - w) / 2) + 0.5, top = y + Math.round((side - h) / 2) + 0.5, fold = Math.round(w * 0.3);
-        Object.assign(context, { lineWidth: 1, lineJoin: 'round', strokeStyle: '#a9b0bb', fillStyle: '#ffffff' });
-        context.beginPath();
-        context.moveTo(left, top);
-        context.lineTo(left + w - fold, top);
-        context.lineTo(left + w - 1, top + fold);
-        context.lineTo(left + w - 1, top + h - 1);
-        context.lineTo(left, top + h - 1);
-        context.closePath();
-        context.fill();
-        context.stroke();
+    } else {   // Windows gave none: the sheet drawn here
+        drawSheet(context, x, y, side);
     }
     // On the sheet, a little below its middle (the fold is above): the sign, or the extension.
     if (sign) {
@@ -2105,16 +2126,17 @@ async function fileThumbnail(path, width, height, size, blank) {
     return picture;
 }
 
-// For tools/make-file-icons.sh: a sign as an icon file (.ico, 16 to 32 pixels), in base64. Such
-// files give Total Commander's file lists the same signs (see the README).
+// For tools/make-file-icons.sh: a sign on a sheet of paper as an icon file (.ico, 16 to 48
+// pixels), in base64. Such files give Total Commander's file lists the same signs (see the README).
 async function iconFile(name) {
     const sign = await iconSign(name);
     if (!sign) return '';
-    const sizes = [16, 20, 24, 32];
+    const sizes = [16, 20, 24, 32, 48];
     const images = sizes.map(size => {
         const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size }), context = canvas.getContext('2d', { willReadFrequently: true });
         context.imageSmoothingQuality = 'high';
-        context.drawImage(sign, 0, 0, size, size);
+        const [left, top, across] = drawSheet(context, 0, 0, size);
+        context.drawImage(sign, left, top, across, across);
         // A bitmap as icon files hold it: a header, the rows from the bottom up as BGRA, and a mask (empty: the alpha says it all).
         const rgba = context.getImageData(0, 0, size, size).data, mask = Math.ceil(size / 32) * 4 * size;
         const bytes = new Uint8Array(40 + size * size * 4 + mask), view = new DataView(bytes.buffer);
@@ -2159,7 +2181,19 @@ async function thumbnail(msg) {
     let picture = '';
     try {
         const ext = extensionOf(msg.path);
-        if (kindOf(ext) !== 'model' && !PHOTOSHOP.test(ext)) {   // text and code: a sheet of paper with the sign of its kind
+        if (ext === 'svg') {   // a picture: shown as it is, as large as fits
+            const image = new Image();
+            image.src = fileUrl(msg.path) + '?thumb' + msg.id;
+            const drawn = await image.decode().then(() => true, () => false);
+            const scale = drawn && image.naturalWidth && image.naturalHeight ? Math.min(msg.width / image.naturalWidth, msg.height / image.naturalHeight) : 0;
+            if (scale) {
+                const canvas = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(image.naturalWidth * scale)), height: Math.max(1, Math.round(image.naturalHeight * scale)) });
+                canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+                picture = canvas.toDataURL('image/png');
+            } else {
+                picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, msg.blank);
+            }
+        } else if (kindOf(ext) !== 'model' && !PHOTOSHOP.test(ext)) {   // no picture of its own: a sheet of paper with the sign of its kind
             picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, msg.blank);
         } else if (kindOf(ext) === 'model') {
             picture = await modelThumbnail(msg.path, ext, msg.width, msg.height);
@@ -2902,7 +2936,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, iconFile, FILE_ICONS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, iconFile, fileMasks, FILE_ICONS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

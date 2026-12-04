@@ -62,6 +62,8 @@ fi
 # TCV_ASSOCIATIONS: a file of lines for the [Associations] section of the copy (to try out file
 # icons, see tools/file-icons.sh), added after the ones that are there.
 if [ -n "${TCV_ASSOCIATIONS:-}" ] && [ -f "$TCV_ASSOCIATIONS" ]; then
+    bash tools/file-icons.sh remove build/tc/wincmd.ini > /dev/null   # the user's own installed icons would be in the way
+    rm -f build/tc/wincmd.ini.before-file-icons
     grep -qa '^\[Associations\]' build/tc/wincmd.ini || printf '[Associations]\r\n' >> build/tc/wincmd.ini
     LC_ALL=C awk -v extra="$TCV_ASSOCIATIONS" 'BEGIN { ORS = "\r\n" } { sub(/\r$/, "") }
         /^\[/ { if (inside) { while ((getline line < extra) > 0) { sub(/\r$/, "", line); print line } } inside = ($0 == "[Associations]") }
