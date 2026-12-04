@@ -57,7 +57,7 @@ entries() {
 # and every FilterN.* and FilterN_* line).   $1 the ini, $2 where to write
 without() {
     LC_ALL=C awk 'BEGIN { ORS = "\r\n" } { sub(/\r$/, "") }
-        NR == FNR { low = tolower($0); if (low ~ /^filter[0-9]+\.icon=.*\\icons\\[a-z0-9_]+\.ico$/ && low ~ /tcviewer|tcplugin/) ours[substr($0, 1, index($0, ".") - 1)] = 1; next }
+        NR == FNR { low = tolower($0); if (low ~ /^filter[0-9]+\.icon=.*\\icons\\[a-z0-9_-]+.ico$/ && low ~ /tcviewer|tcplugin/) ours[substr($0, 1, index($0, ".") - 1)] = 1; next }
         { key = $0; sub(/[=._].*$/, "", key); if (key in ours && $0 ~ /^Filter[0-9]+[=._]/) next; print }' "$1" "$1" > "$2"
     [ -s "$2" ]
 }

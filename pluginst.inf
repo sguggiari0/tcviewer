@@ -3,4 +3,4 @@ description=TCViewer - previews text, code, Markdown, tables, images, audio, vid
 type=wlx
 file=tcviewer.wlx64
 defaultdir=TCViewer
-version=0.14
+version=0.15
