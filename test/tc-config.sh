@@ -59,5 +59,14 @@ if [ -f "$USER_CONFIG/wincmd.ini" ]; then
 else
     printf '[Configuration]\r\nDarkMode=%s\r\nonlyonce=0\r\n[ListerPlugins]\r\n0=%s\r\n' "${TCV_DARKMODE:-2}" "$R\\build\\tcplugin\\$PLUGIN" > build/tc/wincmd.ini
 fi
+# TCV_ASSOCIATIONS: a file of lines for the [Associations] section of the copy (to try out file
+# icons, see tools/file-icons.sh), added after the ones that are there.
+if [ -n "${TCV_ASSOCIATIONS:-}" ] && [ -f "$TCV_ASSOCIATIONS" ]; then
+    grep -qa '^\[Associations\]' build/tc/wincmd.ini || printf '[Associations]\r\n' >> build/tc/wincmd.ini
+    LC_ALL=C awk -v extra="$TCV_ASSOCIATIONS" 'BEGIN { ORS = "\r\n" } { sub(/\r$/, "") }
+        /^\[/ { if (inside) { while ((getline line < extra) > 0) { sub(/\r$/, "", line); print line } } inside = ($0 == "[Associations]") }
+        { print }
+        END { if (inside) while ((getline line < extra) > 0) { sub(/\r$/, "", line); print line } }' build/tc/wincmd.ini > build/tc/wincmd.new && mv build/tc/wincmd.new build/tc/wincmd.ini
+fi
 TC_ARGS="/i=\"$R\\build\\tc\\wincmd.ini\" /F=\"$R\\build\\tc\\wcx_ftp.ini\""
 export TCVIEWER_LOG="$R\\build\\tc\\plugin.log" TCVIEWER_DATA="$R\\build\\profile"

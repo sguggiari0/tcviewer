@@ -2045,13 +2045,8 @@ $('st-find').addEventListener('keydown', e => {
 const FILE_ICONS = { py: 'python', pyw: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', mts: 'typescript', jsx: 'react', tsx: 'react_ts', json: 'json', jsonc: 'json', json5: 'json', yaml: 'yaml', yml: 'yaml', xml: 'xml', xsd: 'xml', xsl: 'xml', html: 'html', htm: 'html', css: 'css', scss: 'sass', sass: 'sass', less: 'less', md: 'markdown', markdown: 'markdown', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', c: 'c', h: 'h', hpp: 'hpp', hh: 'hpp', hxx: 'hpp', cs: 'csharp', java: 'java', go: 'go', rs: 'rust', lua: 'lua', luau: 'luau', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell', sh: 'console', bash: 'console', zsh: 'console', bat: 'console', cmd: 'console', sql: 'database', dockerfile: 'docker', ini: 'settings', cfg: 'settings', conf: 'settings', properties: 'settings', toml: 'toml', txt: 'document', text: 'document', log: 'log', php: 'php', rb: 'ruby', swift: 'swift', kt: 'kotlin', kts: 'kotlin', vue: 'vue', svelte: 'svelte', gitignore: 'git', gitattributes: 'git', gitmodules: 'git', makefile: 'makefile', mk: 'makefile', cmake: 'cmake', r: 'r', dart: 'dart', pl: 'perl', pm: 'perl', scala: 'scala', hs: 'haskell', csv: 'table', tsv: 'table', tex: 'tex', diff: 'diff', patch: 'diff', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', jl: 'julia', ex: 'elixir', exs: 'elixir', erl: 'erlang', clj: 'clojure', fs: 'fsharp', fsx: 'fsharp', sln: 'visualstudio', vcxproj: 'visualstudio', csproj: 'visualstudio', gradle: 'gradle', asm: 'assembly', s: 'assembly', glsl: 'shader', hlsl: 'shader', vert: 'shader', frag: 'shader', proto: 'proto', graphql: 'graphql', gql: 'graphql', tf: 'terraform', nix: 'nix', vim: 'vim', license: 'certificate', readme: 'readme', changelog: 'changelog' };
 const iconSigns = new Map();    // name of a sign -> a promise of its picture (null if there is none)
 const iconThumbs = new Map();   // sign or label, and size -> the finished thumbnail (a data: URL)
-async function fileThumbnail(path, width, height) {
-    const name = path.slice(path.lastIndexOf('\\') + 1).toLowerCase(), ext = extensionOf(name);
-    const icon = (Object.hasOwn(FILE_ICONS, ext) && FILE_ICONS[ext]) || (Object.hasOwn(FILE_ICONS, name) && FILE_ICONS[name]) || '';
-    const label = !icon && /^[a-z0-9_+#-]{1,5}$/.test(ext) ? ext.toUpperCase() : '';   // no sign for it: its extension, written out
-    const key = `${icon}|${label}|${width}|${height}`;
-    if (iconThumbs.has(key)) return iconThumbs.get(key);
-    if (icon && !iconSigns.has(icon)) {
+const iconSign = icon => {
+    if (!iconSigns.has(icon)) {
         iconSigns.set(icon, new Promise(resolve => {
             const image = new Image();
             image.onload = () => resolve(image);
@@ -2059,43 +2054,103 @@ async function fileThumbnail(path, width, height) {
             image.src = `vendor/file-icons/${icon}.svg`;
         }));
     }
-    const sign = icon ? await iconSigns.get(icon) : null;
+    return iconSigns.get(icon);
+};
+let blankSheet = null;   // a promise of Windows' picture of a blank sheet (the plugin hands it over with every request)
+// size: how large Total Commander draws an icon where there is no thumbnail; the sheet is drawn
+// as large, in the middle, so that it looks like the files that are shown with their icon.
+async function fileThumbnail(path, width, height, size, blank) {
+    const name = path.slice(path.lastIndexOf('\\') + 1).toLowerCase(), ext = extensionOf(name);
+    const icon = (Object.hasOwn(FILE_ICONS, ext) && FILE_ICONS[ext]) || (Object.hasOwn(FILE_ICONS, name) && FILE_ICONS[name]) || '';
+    const label = !icon && /^[a-z0-9_+#-]{1,4}$/.test(ext) ? ext.toUpperCase() : '';   // no sign for it: its extension, written out
+    const side = Math.min(size || 48, width, height), key = `${icon}|${label}|${width}|${height}|${side}`;
+    if (iconThumbs.has(key)) return iconThumbs.get(key);
+    if (!blankSheet && blank) {
+        blankSheet = new Promise(resolve => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => resolve(null);
+            image.src = 'data:image/png;base64,' + blank;
+        });
+    }
+    const [sign, sheet] = await Promise.all([icon ? iconSign(icon) : null, blankSheet]);
     const canvas = Object.assign(document.createElement('canvas'), { width, height }), context = canvas.getContext('2d');
-    // The sheet: upright, with its top right corner folded over.
-    const h = Math.round(height * 0.8), w = Math.round(Math.min(width * 0.8, h * 0.78)), x = Math.round((width - w) / 2) + 0.5, y = Math.round((height - h) / 2) + 0.5;
-    const fold = Math.round(w * 0.28), line = Math.max(1, Math.round(height / 110));
-    Object.assign(context, { lineWidth: line, lineJoin: 'round', strokeStyle: '#a9b0bb' });
-    context.beginPath();
-    context.moveTo(x, y);
-    context.lineTo(x + w - fold, y);
-    context.lineTo(x + w - 1, y + fold);
-    context.lineTo(x + w - 1, y + h - 1);
-    context.lineTo(x, y + h - 1);
-    context.closePath();
-    context.fillStyle = '#ffffff';
-    context.fill();
-    context.stroke();
-    context.beginPath();
-    context.moveTo(x + w - fold, y);
-    context.lineTo(x + w - fold, y + fold);
-    context.lineTo(x + w - 1, y + fold);
-    context.closePath();
-    context.fillStyle = '#e4e8ee';
-    context.fill();
-    context.stroke();
+    const x = Math.round((width - side) / 2), y = Math.round((height - side) / 2);
+    context.imageSmoothingQuality = 'high';
+    if (sheet) {
+        context.drawImage(sheet, x, y, side, side);
+    } else {   // Windows gave none: a sheet drawn here, upright, its top right corner folded over
+        const w = Math.round(side * 0.66), h = Math.round(side * 0.86), left = x + Math.round((side - w) / 2) + 0.5, top = y + Math.round((side - h) / 2) + 0.5, fold = Math.round(w * 0.3);
+        Object.assign(context, { lineWidth: 1, lineJoin: 'round', strokeStyle: '#a9b0bb', fillStyle: '#ffffff' });
+        context.beginPath();
+        context.moveTo(left, top);
+        context.lineTo(left + w - fold, top);
+        context.lineTo(left + w - 1, top + fold);
+        context.lineTo(left + w - 1, top + h - 1);
+        context.lineTo(left, top + h - 1);
+        context.closePath();
+        context.fill();
+        context.stroke();
+    }
+    // On the sheet, a little below its middle (the fold is above): the sign, or the extension.
     if (sign) {
-        const size = Math.round(w * 0.66);
-        context.drawImage(sign, Math.round(x + (w - size) / 2), Math.round(y + h * 0.58 - size / 2), size, size);
+        const across = Math.round(side * 0.5);
+        context.drawImage(sign, x + Math.round((side - across) / 2), y + Math.round(side * 0.57 - across / 2), across, across);
     } else if (label) {
-        Object.assign(context, { font: `600 ${Math.round(w * (label.length > 3 ? 0.23 : 0.3))}px "Segoe UI", sans-serif`, textAlign: 'center', textBaseline: 'middle', fillStyle: '#5d6979' });
-        context.fillText(label, x + w / 2, y + h * 0.6);
-    } else {   // nothing known about it: lines of writing
-        context.fillStyle = '#c3c9d2';
-        for (let row = 0; row < 5; row++) context.fillRect(Math.round(x + w * 0.18), Math.round(y + h * (0.38 + row * 0.1)), Math.round(w * (row === 4 ? 0.4 : 0.64)), Math.max(1, Math.round(h * 0.035)));
+        Object.assign(context, { font: `700 ${Math.max(7, Math.round(side * (label.length > 3 ? 0.17 : 0.21)))}px "Segoe UI", sans-serif`, textAlign: 'center', textBaseline: 'middle', fillStyle: '#5d6979' });
+        context.fillText(label, x + side / 2, y + side * 0.6);
     }
     const picture = canvas.toDataURL('image/png');
     iconThumbs.set(key, picture);
     return picture;
+}
+
+// For tools/make-file-icons.sh: a sign as an icon file (.ico, 16 to 32 pixels), in base64. Such
+// files give Total Commander's file lists the same signs (see the README).
+async function iconFile(name) {
+    const sign = await iconSign(name);
+    if (!sign) return '';
+    const sizes = [16, 20, 24, 32];
+    const images = sizes.map(size => {
+        const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size }), context = canvas.getContext('2d', { willReadFrequently: true });
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(sign, 0, 0, size, size);
+        // A bitmap as icon files hold it: a header, the rows from the bottom up as BGRA, and a mask (empty: the alpha says it all).
+        const rgba = context.getImageData(0, 0, size, size).data, mask = Math.ceil(size / 32) * 4 * size;
+        const bytes = new Uint8Array(40 + size * size * 4 + mask), view = new DataView(bytes.buffer);
+        view.setUint32(0, 40, true);
+        view.setInt32(4, size, true);
+        view.setInt32(8, size * 2, true);
+        view.setUint16(12, 1, true);
+        view.setUint16(14, 32, true);
+        view.setUint32(20, size * size * 4 + mask, true);
+        for (let row = 0; row < size; row++) {
+            for (let column = 0; column < size; column++) {
+                const from = ((size - 1 - row) * size + column) * 4, to = 40 + (row * size + column) * 4;
+                bytes[to] = rgba[from + 2];
+                bytes[to + 1] = rgba[from + 1];
+                bytes[to + 2] = rgba[from];
+                bytes[to + 3] = rgba[from + 3];
+            }
+        }
+        return bytes;
+    });
+    const head = new Uint8Array(6 + 16 * sizes.length), view = new DataView(head.buffer);
+    view.setUint16(2, 1, true);
+    view.setUint16(4, sizes.length, true);
+    let offset = head.length;
+    images.forEach((image, index) => {
+        const at = 6 + index * 16;
+        head[at] = head[at + 1] = sizes[index];
+        view.setUint16(at + 4, 1, true);
+        view.setUint16(at + 6, 32, true);
+        view.setUint32(at + 8, image.length, true);
+        view.setUint32(at + 12, offset, true);
+        offset += image.length;
+    });
+    let binary = '';
+    for (const part of [head, ...images]) for (const byte of part) binary += String.fromCharCode(byte);
+    return btoa(binary);
 }
 
 // Asked by the plugin's thumbnail thread, in a page of its own that shows nothing: draws a
@@ -2105,7 +2160,7 @@ async function thumbnail(msg) {
     try {
         const ext = extensionOf(msg.path);
         if (kindOf(ext) !== 'model' && !PHOTOSHOP.test(ext)) {   // text and code: a sheet of paper with the sign of its kind
-            picture = await fileThumbnail(msg.path, msg.width, msg.height);
+            picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, msg.blank);
         } else if (kindOf(ext) === 'model') {
             picture = await modelThumbnail(msg.path, ext, msg.width, msg.height);
         } else if (PHOTOSHOP.test(ext)) {   // the flattened picture stored in the file, on a checkerboard-free ground
@@ -2847,7 +2902,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, iconFile, FILE_ICONS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

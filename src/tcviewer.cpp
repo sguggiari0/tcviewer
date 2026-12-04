@@ -1682,6 +1682,49 @@ bool IsModel(const wchar_t* path) {
                                L".x3d", L".x", L".wrl", L".step", L".stp"});
 }
 
+// Windows' picture for a file of no known kind (a blank sheet of paper), 256 pixels large, as a
+// PNG in base64; empty if it cannot be had. The thumbnails of text files are drawn on it, so
+// that they look like the files Total Commander shows with their icon.
+const std::wstring& BlankIcon() {
+    static const std::wstring encoded = [] {
+        std::wstring text;
+        SHSTOCKICONINFO stock = {sizeof(stock)};
+        HICON icon = nullptr;
+        if (FAILED(SHGetStockIconInfo(SIID_DOCNOASSOC, SHGSI_ICONLOCATION, &stock)) ||
+            FAILED(SHDefExtractIconW(stock.szPath, stock.iIcon, 0, &icon, nullptr, 256)) || !icon)
+            return text;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICBitmap> bitmap;
+        ComPtr<IWICBitmapEncoder> encoder;
+        ComPtr<IWICBitmapFrameEncode> out;
+        ComPtr<IStream> stream;
+        HGLOBAL memory = nullptr;
+        STATSTG stat = {};
+        const bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+                        SUCCEEDED(wic->CreateBitmapFromHICON(icon, &bitmap)) && SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+                        SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+                        SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(encoder->CreateNewFrame(&out, nullptr)) &&
+                        SUCCEEDED(out->Initialize(nullptr)) && SUCCEEDED(out->WriteSource(bitmap.Get(), nullptr)) && SUCCEEDED(out->Commit()) &&
+                        SUCCEEDED(encoder->Commit()) && SUCCEEDED(GetHGlobalFromStream(stream.Get(), &memory)) &&
+                        SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME));
+        DestroyIcon(icon);
+        const BYTE* data = ok ? (const BYTE*)GlobalLock(memory) : nullptr;
+        if (!data) return text;
+        static const wchar_t digits[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const size_t size = (size_t)stat.cbSize.QuadPart;
+        for (size_t i = 0; i < size; i += 3) {
+            const unsigned triple = data[i] << 16 | (i + 1 < size ? data[i + 1] << 8 : 0) | (i + 2 < size ? data[i + 2] : 0);
+            text += digits[triple >> 18];
+            text += digits[triple >> 12 & 63];
+            text += i + 1 < size ? digits[triple >> 6 & 63] : L'=';
+            text += i + 2 < size ? digits[triple & 63] : L'=';
+        }
+        GlobalUnlock(memory);
+        return text;
+    }();
+    return encoded;
+}
+
 std::string Base64Decode(const std::wstring& text, size_t from) {
     std::string bytes;
     unsigned buffer = 0;
@@ -1756,8 +1799,10 @@ DWORD WINAPI ThumbThread(void*) {
         current->id = ++sequence;
         since = GetTickCount64();
         view.file = current->path;   // what may be read from (see Serve)
-        PostJson(view, Format(L"{\"type\":\"thumbnail\",\"id\":%d,\"width\":%d,\"height\":%d,\"path\":", current->id, current->width, current->height) +
-                           Json(current->path) + L"}");
+        // With it: Windows' blank sheet, and how large Total Commander draws an icon in place of a thumbnail (48 pixels, more on a dense screen).
+        PostJson(view, Format(L"{\"type\":\"thumbnail\",\"id\":%d,\"width\":%d,\"height\":%d,\"icon\":%d,\"blank\":\"", current->id, current->width, current->height,
+                              std::max(48, MulDiv(32, (int)GetDpiForSystem(), 96))) +
+                           BlankIcon() + L"\",\"path\":" + Json(current->path) + L"}");
     };
     static auto finish = [](HBITMAP picture) {
         if (!current) return;

@@ -207,10 +207,26 @@ picture of their own: the model on a clear ground, from the direction of the fir
 its materials and textures if it has any and in plain grey if not. Text and code files get a
 sheet of paper with the sign of their kind (Python, JSON, Markdown, ...; the signs are those
 of the Material Icon Theme), or with their extension written on it: one style for all of
-them, whatever programs are installed. Other kinds keep what Total
+them, whatever programs are installed. The sheet is Windows' own picture of a file of no
+known kind, as large as Total Commander draws an icon where there is no thumbnail. Other kinds keep what Total
 Commander shows for them (Windows' thumbnail, or the icon). Total Commander keeps the thumbnails it once made: a file that still shows an old one
 (an STL file with Windows' own picture, say) gets the new one after *Re-load selected
 thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail cache in its settings.
+
+**Icons in the file lists.** The same signs can stand before the names in Total Commander's
+ordinary file lists. A lister plugin has no say there, but Total Commander takes an icon for a
+kind of file from its internal associations, and the plugin comes with the signs as icon files
+(`icons/`). With Total Commander closed, run
+
+```
+tools/file-icons.sh install      # tools/file-icons.sh remove takes them out again
+```
+
+in this repository. It adds one entry per kind of file to the `[Associations]` section of
+`wincmd.ini` (`FilterN=*.py` and `FilterN.icon=<plugin folder>\icons\python.ico`), after
+keeping a copy of the file as `wincmd.ini.before-file-icons`. Such an entry changes the icon
+only: what opens the file stays as it is. Kinds that have an internal association already
+are left alone.
 
 ### Programs
 

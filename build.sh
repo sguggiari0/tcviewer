@@ -18,6 +18,7 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wno-unknown-pragmas -Wno-missing-field-initial
 cp third_party/webview2/WebView2Loader.dll pluginst.inf tcviewer.ini "$OUT/"
 cp third_party/webview2/LICENSE.txt "$OUT/WebView2Loader-LICENSE.txt"
 cp -r app "$OUT/app"
+cp -r icons "$OUT/icons"   # the signs as icon files, for the file lists (tools/file-icons.sh)
 
 # Total Commander offers to install the plugin when this zip is opened in it.
 (cd "$OUT" && "$(cygpath -S)/tar.exe" -a -cf ../TCViewer.zip *)   # Windows bsdtar: GNU tar cannot write zip
