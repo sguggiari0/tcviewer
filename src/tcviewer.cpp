@@ -2024,7 +2024,7 @@ HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
         if (HasExtension(file, {L".docx", L".docm", L".doc", L".pptx", L".pptm", L".ppt", L".odp"})) return IconThumbnail(file, width, height);
         // What Windows may have a picture of: that one, else the sheet with the sign.
         const bool pictured = IsMedia(file) || IsOtherVideo(file) || IsZipArchive(file) ||
-            HasExtension(file, {L".pdf", L".wma", L".mid", L".midi", L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".xz", L".cab", L".iso"});
+            HasExtension(file, {L".pdf", L".wma", L".mid", L".midi", L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".xz", L".cab", L".iso", L".img"});
         if (pictured) {
             if (HBITMAP picture = ShellPicture(file, std::min(width, 1024), std::min(height, 1024), false)) return picture;
         } else if (!IsPlainText(file)) {

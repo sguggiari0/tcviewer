@@ -161,7 +161,8 @@ CHANGELOG changelog
 *.bz2 zip
 *.xz zip
 *.cab zip
-*.iso zip
+*.iso disc
+*.img disc
 *.ttf font
 *.otf font
 *.woff font

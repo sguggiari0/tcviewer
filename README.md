@@ -202,28 +202,40 @@ rest is shown all the same; a model that cannot be had is drawn as a magenta box
 is read in one file, `app/blocks-format.js`, which follows its specification section by
 section: the tokens, the keywords (one entry each), and the solids are each in one place.
 
-**Thumbnails.** In Total Commander's thumbnail view every kind of file is to look like a file
-of its kind, not like the program that happens to open it. A file gets a picture of what is in
-it where there is one: a 3D model on a clear ground, from the direction of the first view (with
-its materials and textures if it has any, in plain grey if not); a Photoshop file's flattened
-picture; an SVG file's drawing; and what Windows has (a frame of a video, the cover of a song,
-the first page of a PDF). Else it gets a sheet of paper with the sign of its kind on it: text
-and code (Python, JSON, Markdown, HTML, ...), and video, audio, archives and PDF files without
-a picture. The signs are those of the Material Icon Theme; a text file there is no sign for has
-its extension written on the sheet. The sheet is Windows' own picture of a file of no known
-kind, as large as Total Commander draws an icon where there is no thumbnail. Word and
-PowerPoint files show their document icon, like other Office files (Windows' thumbnail of them
-is a blank page). Images, fonts and programs keep what Total Commander shows for them. Total
-Commander keeps the thumbnails it once made: a file that still shows an old one gets the new
-one after *Re-load selected thumbnails* (`cm_ReloadSelThumbs`) or after clearing the thumbnail
-cache in its settings.
+**File icons.** Every kind of file is to look like a file of its kind, not like the program
+that happens to open it, and what is text is to be told from what is not at a glance:
 
-**Icons in the file lists.** The same look is there for Total Commander's ordinary file lists:
-a small sheet of paper with the sign of the kind on it, for text and code, images, video,
-audio, archives, PDF, fonts and 3D models. A lister plugin has no say over those icons, but
-Total Commander takes an icon for a kind of file from its internal associations, and the
-plugin comes with the icons (`icons/`) and a script that enters them. With Total Commander
-closed, run in Git Bash (it comes with Git for Windows), in the plugin's folder:
+| Kind | Icon |
+|---|---|
+| Text: writing, code, settings, tables, HTML, SVG | A sheet of paper with a folded corner, with the sign of the kind on it (Python, JSON, Markdown, ...; the signs are those of the Material Icon Theme) |
+| Archives | A folder with a zip |
+| Disc images (`iso`, `img`) | A disc |
+| Video | A frame of film |
+| Audio | A note on a red tile |
+| Images | A framed picture |
+| Fonts | A letter on a blue tile |
+| 3D models | A cube |
+| PDF | A red page |
+| Office files, programs | Their own icons |
+
+**Thumbnails.** In Total Commander's thumbnail view a file gets a picture of what is in it where
+there is one: a 3D model on a clear ground, from the direction of the first view (with its
+materials and textures if it has any, in plain grey if not); a Photoshop file's flattened
+picture; an SVG file's drawing; and what Windows has (a frame of a video, the cover of a song,
+the first page of a PDF). Else it gets the icon of its kind from the table above, as large as
+Total Commander draws an icon where there is no thumbnail. The sheet of a text file is Windows'
+own picture of a file of no known kind; a text file there is no sign for has its extension
+written on it. Word and PowerPoint files show their document icon, like other Office files
+(Windows' thumbnail of them is a blank page). Images, fonts and programs keep what Total
+Commander shows for them. Total Commander keeps the thumbnails it once made: a file that still
+shows an old one gets the new one after *Re-load selected thumbnails* (`cm_ReloadSelThumbs`) or
+after clearing the thumbnail cache in its settings.
+
+**Icons in the file lists.** The same icons are there for Total Commander's ordinary file
+lists. A lister plugin has no say over those, but Total Commander takes an icon for a kind of
+file from its internal associations, and the plugin comes with the icons (`icons/`) and a
+script that enters them. With Total Commander closed, run in Git Bash (it comes with Git for
+Windows), in the plugin's folder:
 
 ```
 bash file-icons.sh install      # bash file-icons.sh remove takes them out again
