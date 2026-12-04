@@ -1103,6 +1103,58 @@ function modelConvention(ext, object, text, bytes) {
 // Files it refers to (materials, textures, buffers) are taken from where the model says they
 // are, relative to its folder. `stamp` makes the address unique, so that nothing stale is used.
 // `current` says whether the model is still wanted: reading stops where it is not.
+// --- files that a model or a material library names --------------------------------
+// A name in an OBJ or MTL file is a path relative to the file that holds it, written with "/"
+// or "\" and possibly with ".."; or a whole path, which is often where the file lay on the
+// machine that wrote it. So a file is looked for as it is named, and then by its bare name in
+// the folders at hand (those of the library and of the model).
+
+// A name as a path: below the folder (which ends with "\") unless it is a whole path.
+function namedPath(folder, name) {
+    const whole = /^[A-Za-z]:[\\/]/.test(name) || /^[\\/]{2}[^\\/]/.test(name), full = whole ? name : folder + name;
+    const network = /^[\\/]{2}/.test(full), parts = [];
+    for (const part of full.split(/[\\/]+/)) {
+        if (part === '..') { if (parts.length > (network ? 2 : 1)) parts.pop(); }   // not above the drive or the share
+        else if (part && part !== '.') parts.push(part);
+    }
+    return (network ? '\\\\' : '') + parts.join('\\');
+}
+
+// The path of a named file that is there, or null. folders: where to look, the first being
+// the folder of the file that names it.
+const namedFiles = new Map();   // what was asked before, in this view of a model
+async function findNamed(folders, name, stamp) {
+    const bare = name.split(/[\\/]/).pop(), candidates = [...new Set([namedPath(folders[0], name), ...folders.map(folder => folder + bare)])];
+    for (const candidate of candidates) {
+        const key = stamp + candidate;
+        if (!namedFiles.has(key)) {
+            if (namedFiles.size > 2000) namedFiles.clear();
+            namedFiles.set(key, fetch(fileUrl(candidate) + '?' + stamp).then(response => { if (response.body) response.body.cancel(); return response.ok; }, () => false));
+        }
+        if (await namedFiles.get(key)) return candidate;
+    }
+    return null;
+}
+
+// The text of a material library with every texture it names replaced by the address of the
+// file found for it (what stands before the name, the options of the statement, is kept).
+async function materialText(text, folder, moreFolders, stamp) {
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const statement = /^([ \t]*(?:map_\w+|bump|disp|decal|norm|refl)[ \t]+)(.*?)[ \t]*$/i.exec(lines[i]);
+        if (!statement) continue;
+        // Options come first: -blendu on, -bm 1.0, -mm 0 1, -o 0 0 0, -s 1 1 1, -t 0 0 0, ...
+        let name = statement[2], options = '';
+        for (let option; (option = /^-(?:(?:blendu|blendv|cc|clamp|imfchan|type|bm|boost|texres)[ \t]+\S+|mm[ \t]+\S+[ \t]+\S+|[ost](?:[ \t]+-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?(?=[ \t])){1,3})[ \t]+/.exec(name));) {
+            options += option[0];
+            name = name.slice(option[0].length);
+        }
+        const found = name && await findNamed([folder, ...moreFolders], name, stamp);
+        if (found) lines[i] = statement[1] + options + location.origin + fileUrl(found);
+    }
+    return lines.join('\n');
+}
+
 async function loadModel(path, ext, stamp, current = () => true) {
     const wanted = () => { if (!current()) throw new Error('another file was chosen meanwhile'); };
     const THREE = await import('./vendor/three/three.module.js');
@@ -1132,9 +1184,27 @@ async function loadModel(path, ext, stamp, current = () => true) {
     wanted();
     if (ext === 'obj') {
         const objLoader = await loader();
-        const library = /^mtllib[ \t]+(.+?)\s*$/m.exec(text);   // the material library, if it names one
+        // The material libraries it names: one or several to a line, and a name may have spaces in
+        // it, so a line is tried as one name first. Their texts are read as one library.
+        const objFolder = path.slice(0, path.lastIndexOf('\\') + 1), libraries = [];
+        for (const named of text.matchAll(/^[ \t]*mtllib[ \t]+(.+?)[ \t]*$/gm)) {
+            const whole = await findNamed([objFolder], named[1], stamp);
+            if (whole) libraries.push(whole);
+            else for (const name of named[1].split(/[ \t]+/)) libraries.push(await findNamed([objFolder], name, stamp));
+        }
+        let materials = '';
+        for (const library of new Set(libraries.filter(Boolean))) {
+            const response = await fetch(fileUrl(library) + '?' + stamp, { cache: 'no-store' }).catch(() => null);
+            if (response && response.ok) materials += await materialText(decode(await response.arrayBuffer()).text, library.slice(0, library.lastIndexOf('\\') + 1), [objFolder], stamp) + '\n';
+        }
+        wanted();
         hasMaterials = false;
-        if (library) await load(await loader(['MTLLoader']), folder + encodeURIComponent(library[1])).then(materials => { materials.preload(); objLoader.setMaterials(materials); hasMaterials = true; }, () => {});
+        if (materials) {
+            const library = (await loader(['MTLLoader'])).parse(materials, folder);
+            library.preload();
+            objLoader.setMaterials(library);
+            hasMaterials = true;
+        }
         object = objLoader.parse(text);
     } else if (ext === 'stl' || ext === 'ply') {
         const geometry = await load(await loader());
@@ -1626,7 +1696,9 @@ async function showMaterial() {
     if (turn !== renders) return;
     const url = fileUrl(state.path), folder = url.slice(0, url.lastIndexOf('/') + 1);
     const manager = new THREE.LoadingManager();
-    const library = new MTLLoader(manager).parse(state.text, folder);
+    const written = new MTLLoader().parse(state.text, '').materialsInfo;   // as the file says it, for the facts
+    const library = new MTLLoader(manager).parse(await materialText(state.text, state.path.slice(0, state.path.lastIndexOf('\\') + 1), [], state.id), folder);
+    if (turn !== renders) return;
     const names = Object.keys(library.materialsInfo);
     if (!names.length) throw new Error('the file defines no materials');
     library.preload();
@@ -1652,7 +1724,7 @@ async function showMaterial() {
     const LABELS = [['kd', 'Diffuse'], ['ka', 'Ambient'], ['ks', 'Specular'], ['ke', 'Emissive']];
     const MAPS = [['map_kd', 'Diffuse map'], ['map_ks', 'Specular map'], ['map_ke', 'Emissive map'], ['map_bump', 'Bump map'], ['bump', 'Bump map'], ['norm', 'Normal map'], ['map_d', 'Opacity map']];
     const cards = names.map(name => {
-        const info = library.materialsInfo[name], card = make('div', 'mt-card'), canvas = Object.assign(make('canvas', ''), { width: SIZE * dpr, height: SIZE * dpr });
+        const info = written[name] || library.materialsInfo[name], card = make('div', 'mt-card'), canvas = Object.assign(make('canvas', ''), { width: SIZE * dpr, height: SIZE * dpr });
         const facts = make('dl', 'mt-facts');
         for (const [key, label] of LABELS) {
             const hex = colour(info[key]);

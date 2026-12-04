@@ -145,7 +145,7 @@ stronger ones every ten; a step is one unit of the file, or one meter where the 
 centimeters or millimeters), with the axes at the origin (x red, y green, z blue, one step long) and, in
 the top right corner, how the axes are turned (**Show** in the status bar switches the grid and
 the axes off, each by itself, and gives the grid step). Materials
-and textures are those the file names (taken from next to it). Drag turns the model, the right
+and textures are those the file names. An OBJ file finds its material libraries and their textures as they are named: relative to the file that names them, with `/` or `\`, with `..`, or as a whole path; one that is not there (a path from another machine, say) is looked for by its bare name next to the library and the model. Drag turns the model, the right
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
 view (so does **Recenter** in the camera list). A view chosen by hand stays for the models
 looked at next, until Home is pressed; choosing another model of a block file never moves
@@ -368,7 +368,8 @@ actions given on the command line (load, next, close, script in the page, screen
 `test/corpus.sh` runs every file and folder in `test/samples` through the
 harness and checks that each is shown in the view meant for its kind (`test/expect.sh`), that
 files which are not what their extension says are declined, and that the page reported no
-script errors.
+script errors. `test/mtl-paths.sh` checks that OBJ models find their material libraries and
+textures however these are named.
 
 Two tests use the real Total Commander, each in an instance of its own that is closed again
 at the end. Your own configuration is only read:
