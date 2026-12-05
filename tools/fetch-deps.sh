@@ -170,8 +170,8 @@ npm material-icon-theme "$MATERIAL_ICONS_VER"
 mkdir -p "$VENDOR/file-icons"
 M="$DL/material-icon-theme/x/package"
 cp "$M"/LICENSE* "$VENDOR/file-icons/"
-for icon in $(grep -o "^const FILE_SIGNS = .*" "$ROOT/app/app.js" | grep -o "[a-z0-9_']*: '" | tr -d "': " | sort -u); do
-  if [ -f "$M/icons/$icon.svg" ]; then cp "$M/icons/$icon.svg" "$VENDOR/file-icons/"; else echo "file-icons: no icon named $icon"; fi
+for icon in $(grep -o "^const FILE_SIGNS = .*" "$ROOT/app/app.js" | grep -o "[a-z0-9_'-]*: '" | tr -d "': " | sort -u); do
+  if [ -f "$M/icons/$icon.svg" ]; then cp "$M/icons/$icon.svg" "$VENDOR/file-icons/"; fi   # a name that is no icon of the pack is a shape the page draws itself
 done
 
 cat > "$VENDOR/VERSIONS.txt" <<EOF

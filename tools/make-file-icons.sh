@@ -16,8 +16,7 @@ set -u
 cd "$(dirname "$0")/.."
 mkdir -p icons
 rm -f icons/*.ico icons/kinds.txt
-names=()
-for f in app/vendor/file-icons/*.svg; do n="${f##*/}"; names+=("${n%.svg}"); done
+names=($(grep -o "^const FILE_SIGNS = .*" app/app.js | grep -o "[a-z0-9_'-]*: '" | tr -d "': "))   # the signs and shapes app/app.js names
 actions=('view:@S\text\plain.txt' 'wait:500' "eval:'kinds '+tcv.fileMasks().split(String.fromCharCode(10)).join(';')")
 for n in "${names[@]}"; do
     actions+=("until:(window.__icons=window.__icons||{},window.__icons['$n']===undefined&&(window.__icons['$n']=null,tcv.iconFile('$n').then(text=>{window.__icons['$n']=text||'-'})),!!window.__icons['$n'])")

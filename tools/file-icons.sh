@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Gives Total Commander's file lists the icons of TCViewer: a sheet of paper with the sign of
-# the kind of file on it (Python, JSON, Markdown, video, archive, ...), in place of the icons of
-# whatever programs happen to open such files. They are the icons the plugin's thumbnails show.
+# the kind of file on it for text and code (Python, JSON, Markdown, ...), and a shape of their
+# own for images, video, audio, fonts, 3D models and PDF, in place of the icons of whatever
+# programs happen to open such files. They are the icons the plugin's thumbnails show.
 #
 # Total Commander takes an icon for a kind of file from its "internal associations" (wincmd.ini,
 # section [Associations]: FilterN=<mask> and FilterN.icon=<icon file>). An entry with an icon
@@ -13,7 +14,9 @@
 #
 # Run it in Git Bash (it comes with Git for Windows), with Total Commander closed. Without a
 # path, the ini is %APPDATA%\GHISLER\wincmd.ini. The ini is copied to <ini>.before-file-icons
-# before it is changed. Kinds of file that have an internal association already are left alone.
+# before it is changed. An internal association of your own that has no icon gets the icon of
+# its kind too (one line, FilterN.icon=...; nothing else of it is touched, and "remove" takes
+# only that line out again): the first entry that fits a file is the one Total Commander uses.
 #
 # The script is in the plugin's folder (next to tcviewer.wlx64) and, in the source tree, in tools/.
 set -eu
@@ -26,39 +29,51 @@ if [ "$action" = lines ]; then folder="${2:?the icons folder (a Windows path)}";
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# The entries: one per kind of file (Total Commander takes the icon of an entry with a single mask only).
-#   $1 the icons folder as Total Commander is to read it, $2 the ini to number after (may be empty)
+# The lines to add: an icon for each entry of the ini that has none and is for a kind there is
+# one for, and then one entry per kind of file (Total Commander takes the icon of an entry with
+# a single mask only).   $1 the icons folder as Total Commander is to read it, $2 the ini (may be empty)
 entries() {
     ICONS="$1" LC_ALL=C awk '
         BEGIN { ORS = "\r\n"; icons = ENVIRON["ICONS"] }
         FNR == 1 { file++ }
         { sub(/\r$/, "") }
-        file == 1 { if (NF == 2) { mask[++kinds] = $1; sign[kinds] = $2 } next }   # kinds.txt: "<mask> <sign>"
-        {   # the ini: the masks that have an entry already, and the highest number in use
+        file == 1 { if (NF == 2) { mask[++kinds] = $1; sign[kinds] = $2; known[tolower($1)] = $2 } next }   # kinds.txt: "<mask> <sign>"
+        {   # the ini: its entries, which of them have an icon, and the highest number in use
             if ($0 ~ /^\[/) { inside = (tolower($0) == "[associations]"); next }
-            if (!inside || $0 !~ /^Filter[0-9]+=/) next
-            number = substr($0, 7, index($0, "=") - 7) + 0
+            if (!inside || $0 !~ /^Filter[0-9]+[=._]/) next
+            number = $0; sub(/^Filter/, "", number); sub(/[=._].*$/, "", number); number += 0
             if (number > last) last = number
+            if ($0 ~ /^Filter[0-9]+\.icon=/) { iconed[number] = 1; next }
+            if ($0 !~ /^Filter[0-9]+=/) next
             list = tolower(substr($0, index($0, "=") + 1))
             gsub(/[ \t]/, "", list)
             total = split(list, part, /[,;]/)
-            for (i = 1; i <= total; i++) taken[part[i]] = 1
+            for (i = 1; i <= total && !(number in theirs); i++) if (part[i] in known) { theirs[number] = known[part[i]]; order[++found] = number }
         }
         END {
+            for (i = 1; i <= found; i++) if (!(order[i] in iconed)) print "Filter" order[i] ".icon=" icons "\\" theirs[order[i]] ".ico"
             for (k = 1; k <= kinds; k++) {
-                if (tolower(mask[k]) in taken) continue
                 print "Filter" ++last "=" mask[k]
                 print "Filter" last ".icon=" icons "\\" sign[k] ".ico"
             }
         }' "$kinds" ${2:+"$2"}
 }
 
-# The ini without the plugin's entries: out go those whose icon is one of the plugin's (FilterN
-# and every FilterN.* and FilterN_* line).   $1 the ini, $2 where to write
+# The ini without the plugin's icons: an entry whose icon is one of the plugin's goes (FilterN
+# and its FilterN.icon); if it holds more than that, it is an entry of the user's that was
+# given an icon, and only the icon goes.   $1 the ini, $2 where to write
 without() {
     LC_ALL=C awk 'BEGIN { ORS = "\r\n" } { sub(/\r$/, "") }
-        NR == FNR { low = tolower($0); if (low ~ /^filter[0-9]+\.icon=.*\\icons\\[a-z0-9_]+\.ico$/ && low ~ /tcviewer|tcplugin/) ours[substr($0, 1, index($0, ".") - 1)] = 1; next }
-        { key = $0; sub(/[=._].*$/, "", key); if (key in ours && $0 ~ /^Filter[0-9]+[=._]/) next; print }' "$1" "$1" > "$2"
+        function entry(line) { sub(/[=._].*$/, "", line); return line }
+        NR == FNR {
+            if ($0 !~ /^Filter[0-9]+[=._]/) next
+            low = tolower($0)
+            if (low ~ /^filter[0-9]+\.icon=.*\\icons\\[a-z0-9_-]+\.ico$/ && low ~ /tcviewer|tcplugin/) ours[entry($0)] = 1
+            else if ($0 !~ /^Filter[0-9]+=/) more[entry($0)] = 1   # an action, say
+            next
+        }
+        $0 ~ /^Filter[0-9]+[=._]/ && (entry($0) in ours) && (!(entry($0) in more) || $0 ~ /^Filter[0-9]+\.icon=/) { next }
+        { print }' "$1" "$1" > "$2"
     [ -s "$2" ]
 }
 
@@ -68,10 +83,11 @@ ready() {
     [ -f "$ini" ] || { echo "no such file: $ini"; exit 1; }
     plain "$ini" || { echo "$ini is stored as UTF-16, which this script does not rewrite"; exit 1; }
 }
+icons_in() { grep -ac '^Filter[0-9]*\.icon=' "$1" || true; }
 
 case "$action" in
 lines)
-    entries "$folder" "$ini"
+    if [ -n "$ini" ]; then without "$ini" "$work/old"; entries "$folder" "$work/old"; else entries "$folder" ""; fi
     ;;
 install)
     ready
@@ -79,7 +95,7 @@ install)
     plugin="$(tr -d '\r' < "$ini" | grep -ai '^[0-9]*=.*tcviewer\.wlx64$' | head -1 | sed 's/^[0-9]*=//; s/\\[^\\]*$//')"
     [ -n "$plugin" ] || { echo "the plugin is not installed in $ini (no tcviewer.wlx64 among the lister plugins)"; exit 1; }
     cp "$ini" "$ini.before-file-icons"
-    without "$ini" "$work/old" || { echo "nothing was written"; exit 1; }   # entries of an earlier version are replaced
+    without "$ini" "$work/old" || { echo "nothing was written"; exit 1; }   # the icons of an earlier version are replaced
     entries "$plugin\\icons" "$work/old" > "$work/lines"
     grep -qai '^\[Associations\]' "$work/old" || printf '[Associations]\r\n' >> "$work/old"
     LINES_FILE="$work/lines" LC_ALL=C awk 'BEGIN { ORS = "\r\n"; lines = ENVIRON["LINES_FILE"] } { sub(/\r$/, "") }
@@ -96,9 +112,9 @@ remove)
     cp "$ini" "$ini.before-file-icons"
     without "$ini.before-file-icons" "$work/new" || { echo "nothing was written"; exit 1; }
     cp "$work/new" "$ini"
-    echo "removed $(( ($(wc -l < "$ini.before-file-icons") - $(wc -l < "$ini")) / 2 )) icons from $ini (the ini as it was: $ini.before-file-icons)"
+    echo "removed $(( $(icons_in "$ini.before-file-icons") - $(icons_in "$ini") )) icons from $ini (the ini as it was: $ini.before-file-icons)"
     ;;
 *)
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     ;;
 esac

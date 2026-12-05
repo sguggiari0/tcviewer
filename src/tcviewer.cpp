@@ -2030,7 +2030,8 @@ HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
         const bool pictured = IsMedia(file) || IsOtherVideo(file) || HasExtension(file, {L".pdf", L".wma", L".mid", L".midi"});
         if (pictured) {
             if (HBITMAP picture = ShellPicture(file, std::min(width, 1024), std::min(height, 1024), false)) return picture;
-        } else if (!IsPlainText(file)) {
+        } else if (!HasExtension(file, {L".blend", L".abc", L".xcf", L".kra", L".ora", L".ai", L".fig", L".sketch", L".tga", L".dds", L".icns", L".cur", L".iges", L".igs"}) &&
+                   !IsPlainText(file)) {   // (those: no picture to be had, but an icon of their kind)
             return nullptr;   // an image (Total Commander draws it), or a kind there is no sign for
         }
     }

@@ -208,11 +208,16 @@ that happens to open it, and what is text is to be told from what is not at a gl
 | Kind | Icon |
 |---|---|
 | Text: writing, code, settings, tables, HTML, SVG | A sheet of paper with a folded corner, with the sign of the kind on it (Python, JSON, Markdown, ...; the signs are those of the Material Icon Theme) |
+| Images of pixels, one layer (`png`, `jpg`, `bmp`, `webp`, `tif`, `avif`, `heic`, `tga`, ...) | A white card with a picture on it (sun and hills) |
+| Animated images (`gif`, `apng`) | The card, with a round "play" mark |
+| Layered images (`xcf`, `kra`, `ora`) | The card, with a stack of layers |
+| Icons (`ico`, `cur`, `icns`: several sizes in one file) | The card, with a mark of two squares |
+| Images of one program (`psd`, `psb`, `ai`, `fig`, `sketch`) | The card, with the sign of the program |
 | Video | A frame of film |
-| Audio | A note on a red tile |
-| Images | A framed picture |
+| Audio | A note on a red tile; notes to be played (`mid`) on a violet one |
 | Fonts | A letter on a blue tile |
-| 3D models | A cube |
+| 3D models | A cube: blue for a mesh (`obj`, `stl`, `ply`, `3mf`), violet for a scene (`gltf`, `fbx`, `dae`, `usd`, ...), green for a CAD design (`step`, `iges`), orange and built of blocks for a block file |
+| Blender files | Blender's sign |
 | PDF | A red page |
 | Folders, archives, disc images, Office files, programs | The icons Total Commander shows for them |
 
@@ -242,8 +247,12 @@ bash file-icons.sh install      # bash file-icons.sh remove takes them out again
 It adds one entry per kind of file to the `[Associations]` section of `wincmd.ini`
 (`FilterN=*.py` and `FilterN.icon=<plugin folder>\icons\python.ico`), after keeping a copy of
 the file as `wincmd.ini.before-file-icons`. Such an entry changes the icon only: what opens the
-file stays as it is. Kinds that have an internal association already are left alone, as are
-archives, disc images, Office files and programs, which keep their own icons. Run it again after updating the plugin:
+file stays as it is. An internal association of your own that has no icon gets the icon of its
+kind as well (one line; `remove` takes only that line out again), so that all files of a kind look
+alike. Left alone are
+archives, disc images, Office files and programs, which keep their own icons; batch files (`.bat`)
+keep theirs in the lists too, because Total Commander treats them as programs and takes no icon
+for them from an association. Run it again after updating the plugin:
 it replaces the entries of the version before. (In the source tree the script is
 `tools/file-icons.sh`; `tools/make-file-icons.sh` makes the icons.)
 

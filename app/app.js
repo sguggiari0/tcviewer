@@ -2114,7 +2114,7 @@ $('st-find').addEventListener('keydown', e => {
 // style for all of them, whatever programs are installed. The signs are those of the Material
 // Icon Theme (vendor/file-icons), by extension or, for a file without one, by its whole name.
 // (FILE_SIGNS is one line: tools/fetch-deps.sh takes the names of the signs to copy from it.)
-const FILE_SIGNS = { python: 'py pyw', javascript: 'js mjs cjs', typescript: 'ts mts', react: 'jsx', react_ts: 'tsx', json: 'json jsonc json5', yaml: 'yaml yml', xml: 'xml xsd xsl', html: 'html htm', css: 'css', sass: 'scss sass', less: 'less', markdown: 'md markdown', cpp: 'cpp cc cxx', c: 'c', h: 'h', hpp: 'hpp hh hxx', csharp: 'cs', java: 'java', go: 'go', rust: 'rs', lua: 'lua', luau: 'luau', powershell: 'ps1 psm1 psd1', console: 'sh bash zsh bat cmd', database: 'sql', docker: 'dockerfile', settings: 'ini cfg conf properties', toml: 'toml', document: 'txt text', log: 'log', php: 'php', ruby: 'rb', swift: 'swift', kotlin: 'kt kts', vue: 'vue', svelte: 'svelte', git: 'gitignore gitattributes gitmodules', makefile: 'makefile mk', cmake: 'cmake', r: 'r', dart: 'dart', perl: 'pl pm', scala: 'scala', haskell: 'hs', table: 'csv tsv', tex: 'tex', diff: 'diff patch', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', julia: 'jl', elixir: 'ex exs', erlang: 'erl', clojure: 'clj', fsharp: 'fs fsx', visualstudio: 'sln vcxproj csproj', gradle: 'gradle', assembly: 'asm s', shader: 'glsl hlsl vert frag', proto: 'proto', graphql: 'graphql gql', terraform: 'tf', nix: 'nix', vim: 'vim', certificate: 'license', readme: 'readme', changelog: 'changelog', svg: 'svg', pdf: 'pdf', image: 'png apng jpg jpeg jfif gif bmp ico webp avif tif tiff heic heif jxr wdp psd psb', video: 'mp4 m4v webm mov mkv ogv avi wmv mpg mpeg', audio: 'mp3 wav flac ogg oga opus m4a aac weba wma mid midi', font: 'ttf otf woff woff2', '3d': 'obj stl ply gltf glb fbx dae 3mf 3ds usd usda usdc usdz x3d x wrl step stp blocks blend abc' };
+const FILE_SIGNS = { python: 'py pyw', javascript: 'js mjs cjs', typescript: 'ts mts', react: 'jsx', react_ts: 'tsx', json: 'json jsonc json5', yaml: 'yaml yml', xml: 'xml xsd xsl', html: 'html htm', css: 'css', sass: 'scss sass', less: 'less', markdown: 'md markdown', cpp: 'cpp cc cxx', c: 'c', h: 'h', hpp: 'hpp hh hxx', csharp: 'cs', java: 'java', go: 'go', rust: 'rs', lua: 'lua', luau: 'luau', powershell: 'ps1 psm1 psd1', console: 'sh bash zsh bat cmd', database: 'sql', docker: 'dockerfile', settings: 'ini cfg conf properties', toml: 'toml', document: 'txt text', log: 'log', php: 'php', ruby: 'rb', swift: 'swift', kotlin: 'kt kts', vue: 'vue', svelte: 'svelte', git: 'gitignore gitattributes gitmodules', makefile: 'makefile mk', cmake: 'cmake', r: 'r', dart: 'dart', perl: 'pl pm', scala: 'scala', haskell: 'hs', table: 'csv tsv', tex: 'tex', diff: 'diff patch', todo: 'todo', lock: 'lock', zig: 'zig', nim: 'nim', julia: 'jl', elixir: 'ex exs', erlang: 'erl', clojure: 'clj', fsharp: 'fs fsx', visualstudio: 'sln vcxproj csproj', gradle: 'gradle', assembly: 'asm s', shader: 'glsl hlsl vert frag', proto: 'proto', graphql: 'graphql gql', terraform: 'tf', nix: 'nix', vim: 'vim', certificate: 'license', readme: 'readme', changelog: 'changelog', svg: 'svg', pdf: 'pdf', image: 'png jpg jpeg jfif bmp webp avif tif tiff heic heif jxr wdp tga dds', 'image-animated': 'gif apng', 'image-layers': 'xcf kra ora', 'image-icon': 'ico cur icns', 'adobe-photoshop': 'psd psb', 'adobe-illustrator': 'ai', figma: 'fig', sketch: 'sketch', video: 'mp4 m4v webm mov mkv ogv avi wmv mpg mpeg', audio: 'mp3 wav flac ogg oga opus m4a aac weba wma', 'audio-notes': 'mid midi', font: 'ttf otf woff woff2', '3d': 'obj stl ply 3mf', '3d-scene': 'gltf glb fbx dae 3ds usd usda usdc usdz x3d x wrl abc', '3d-cad': 'step stp iges igs', '3d-blocks': 'blocks', blender: 'blend' };
 const FILE_ICONS = {};   // kind of file (its extension, or its whole name) -> sign
 for (const [sign, kinds] of Object.entries(FILE_SIGNS)) for (const kind of kinds.split(' ')) FILE_ICONS[kind] = sign;
 const FILE_NAMES = { dockerfile: 'Dockerfile', makefile: 'Makefile', license: 'LICENSE', readme: 'README', changelog: 'CHANGELOG' };   // kinds that are whole names
@@ -2127,10 +2127,20 @@ const fileMasks = () => Object.entries(FILE_ICONS).map(([kind, sign]) => `${FILE
 // tile, a 3D model a cube, a PDF a coloured page. (Archives, disc images, Office files, programs
 // and folders keep the icons Total Commander shows for them.) By sign; a sign that is not here
 // goes on the sheet.
-const FILE_BASES = { video: 'video', audio: 'audio', image: 'image', font: 'font', '3d': 'model', pdf: 'pdf' };
+// What a kind that is not text is drawn as: a base (what family it is of) and, for some, a small
+// mark at the bottom right that says which of the family it is. 'own' is the sign of the pack
+// by itself: the mark of the one program a format belongs to.
+const FILE_BASES = {
+    image: ['image'], 'image-animated': ['image', 'play'], 'image-layers': ['image', 'layers'], 'image-icon': ['image', 'sizes'],
+    'adobe-photoshop': ['image', 'sign'], 'adobe-illustrator': ['image', 'sign'], figma: ['image', 'sign'], sketch: ['image', 'sign'],
+    video: ['video'], audio: ['audio', '#e5484d'], 'audio-notes': ['audio', '#8e5bd6'], font: ['font'], pdf: ['pdf'],
+    '3d': ['cube', 'mesh'], '3d-scene': ['cube', 'scene'], '3d-cad': ['cube', 'cad'], '3d-blocks': ['cube', 'blocks'], blender: ['own'],
+};
+const usesSign = base => !!base && (base[0] === 'own' || base[1] === 'sign');   // whether drawing it takes the sign of the pack
 
-// Draws such a shape into the square of this side at (x, y). The numbers are parts of the side.
-function drawBase(context, x, y, side, base) {
+// Draws such a shape into the square of this side at (x, y); sign: the pack's sign, where the
+// shape takes one. The numbers are parts of the side.
+function drawBase(context, x, y, side, [base, mark], sign) {
     const X = part => x + part * side, Y = part => y + part * side;
     const box = (left, top, right, bottom, round, fill) => {
         context.beginPath();
@@ -2151,29 +2161,60 @@ function drawBase(context, x, y, side, base) {
         context.fillStyle = fill;
         context.fill();
     };
-    if (base === 'video') {   // a frame of film, with its holes, and "play"
+    if (base === 'own') {
+        if (sign) context.drawImage(sign, x, y, side, side);
+    } else if (base === 'video') {   // a frame of film, with its holes, and "play"
         box(0.03, 0.16, 0.97, 0.84, 0.07, '#ef7f1a');
         for (const edge of [0.07, 0.83]) for (let hole = 0; hole < 3; hole++) box(edge, 0.24 + hole * 0.2, edge + 0.1, 0.36 + hole * 0.2, 0.02, '#ffe2c2');
         shape('#ffffff', [0.39, 0.32], [0.39, 0.68], [0.67, 0.5]);
-    } else if (base === 'audio') {   // a note on a tile
-        box(0.09, 0.07, 0.91, 0.93, 0.15, '#e5484d');
+    } else if (base === 'audio') {   // a note on a tile; the tile's colour says sound (red) or notes to be played (violet)
+        box(0.09, 0.07, 0.91, 0.93, 0.15, mark);
         box(0.55, 0.22, 0.63, 0.68, 0, '#ffffff');
         shape('#ffffff', [0.63, 0.22], [0.8, 0.31], [0.8, 0.45], [0.63, 0.36]);
         round(0.47, 0.68, 0.15, '#ffffff', 0.78);
-    } else if (base === 'image') {   // a picture in its frame: sky, sun, hills
-        box(0.03, 0.13, 0.97, 0.87, 0.06, '#8f96a0');
-        box(0.07, 0.17, 0.93, 0.83, 0.03, '#ffffff');
-        box(0.12, 0.22, 0.88, 0.78, 0, '#79bdec');
-        round(0.71, 0.37, 0.08, '#ffd84d');
-        shape('#43a047', [0.12, 0.78], [0.36, 0.42], [0.55, 0.66], [0.67, 0.55], [0.88, 0.78]);
+    } else if (base === 'image') {   // a white card with a picture on it: sun and hills
+        box(0.03, 0.13, 0.97, 0.87, 0.08, '#8f96a0');
+        box(0.07, 0.17, 0.93, 0.83, 0.05, '#ffffff');
+        round(0.68, 0.38, 0.075, '#26a69a');
+        shape('#26a69a', [0.14, 0.75], [0.38, 0.42], [0.53, 0.63], [0.64, 0.52], [0.84, 0.75]);
+        // Which kind of picture: one that moves, one made of layers, one that holds several sizes; or the mark of its program.
+        if (mark === 'play') {
+            round(0.75, 0.75, 0.25, '#ffffff');
+            round(0.75, 0.75, 0.21, '#ef7f1a');
+            shape('#ffffff', [0.68, 0.64], [0.68, 0.86], [0.87, 0.75]);
+        } else if (mark === 'layers') {
+            const sheet = (cy, fill) => shape(fill, [0.74, cy - 0.11], [0.99, cy], [0.74, cy + 0.11], [0.49, cy]);
+            sheet(0.87, '#ffffff'); sheet(0.84, '#1e5fbf');
+            sheet(0.75, '#ffffff'); sheet(0.72, '#3d86e8');
+            sheet(0.63, '#ffffff'); sheet(0.6, '#8fbcf5');
+        } else if (mark === 'sizes') {
+            box(0.5, 0.5, 1, 1, 0.07, '#ffffff');
+            box(0.54, 0.54, 0.96, 0.96, 0.05, '#7e57c2');
+            box(0.6, 0.6, 0.82, 0.82, 0.02, '#ffffff');
+            box(0.84, 0.84, 0.92, 0.92, 0.01, '#ffffff');
+        } else if (mark === 'sign' && sign) {
+            box(0.46, 0.46, 1, 1, 0.08, '#8f96a0');
+            box(0.49, 0.49, 0.97, 0.97, 0.06, '#ffffff');
+            context.drawImage(sign, X(0.52), Y(0.52), 0.42 * side, 0.42 * side);
+        }
     } else if (base === 'font') {   // a letter on a tile
         box(0.08, 0.08, 0.92, 0.92, 0.13, '#4f6bdc');
         Object.assign(context, { font: `700 ${Math.round(side * 0.74)}px Georgia, "Times New Roman", serif`, textAlign: 'center', textBaseline: 'alphabetic', fillStyle: '#ffffff' });
         context.fillText('A', X(0.5), Y(0.77));
-    } else if (base === 'model') {   // a cube
-        shape('#9ad5f7', [0.5, 0.06], [0.92, 0.28], [0.5, 0.5], [0.08, 0.28]);
-        shape('#49a6e0', [0.08, 0.28], [0.5, 0.5], [0.5, 0.95], [0.08, 0.73]);
-        shape('#2c7dbd', [0.92, 0.28], [0.5, 0.5], [0.5, 0.95], [0.92, 0.73]);
+    } else if (base === 'cube') {
+        // Its colour says what is in the file: a mesh (blue), a scene with more than meshes (violet),
+        // a design from a CAD program (green); a block model is built of blocks.
+        const [top, left, right] = { mesh: ['#9ad5f7', '#49a6e0', '#2c7dbd'], scene: ['#cdbdf8', '#9173e6', '#6a4cc0'], cad: ['#aee3da', '#4db6ac', '#2c8a80'], blocks: ['#ffd595', '#f5a033', '#cf7a14'] }[mark];
+        shape(top, [0.5, 0.06], [0.92, 0.28], [0.5, 0.5], [0.08, 0.28]);
+        shape(left, [0.08, 0.28], [0.5, 0.5], [0.5, 0.95], [0.08, 0.73]);
+        shape(right, [0.92, 0.28], [0.5, 0.5], [0.5, 0.95], [0.92, 0.73]);
+        if (mark === 'blocks') {   // the joints between the blocks
+            Object.assign(context, { strokeStyle: '#8a4f08', lineWidth: Math.max(1, side / 24) });
+            context.beginPath();
+            for (const [[ax, ay], [bx, by]] of [[[0.29, 0.17], [0.71, 0.39]], [[0.71, 0.17], [0.29, 0.39]], [[0.08, 0.505], [0.5, 0.725]], [[0.29, 0.39], [0.29, 0.84]],
+                [[0.92, 0.505], [0.5, 0.725]], [[0.71, 0.39], [0.71, 0.84]]]) { context.moveTo(X(ax), Y(ay)); context.lineTo(X(bx), Y(by)); }
+            context.stroke();
+        }
     } else if (base === 'pdf') {   // a page in the colour of its kind; large enough, it says so
         box(0.15, 0.05, 0.85, 0.95, 0.08, '#e03b3b');
         if (side >= 32) {
@@ -2184,6 +2225,7 @@ function drawBase(context, x, y, side, base) {
         }
     }
 }
+
 
 // A sheet of paper, upright, its top right corner folded over, in a square of this side: what
 // the icons of files are drawn on. Returns where a sign goes on it: [left, top, across].
@@ -2241,12 +2283,12 @@ async function fileThumbnail(path, width, height, size, blank) {
         });
     }
     const base = FILE_BASES[icon];   // not text: a shape of its own, no sheet
-    const [sign, sheet] = await Promise.all([icon && !base ? iconSign(icon) : null, base ? null : blankSheet]);
+    const [sign, sheet] = await Promise.all([icon && (!base || usesSign(base)) ? iconSign(icon) : null, base ? null : blankSheet]);
     const canvas = Object.assign(document.createElement('canvas'), { width, height }), context = canvas.getContext('2d');
     const x = Math.round((width - side) / 2), y = Math.round((height - side) / 2);
     context.imageSmoothingQuality = 'high';
     if (base) {
-        drawBase(context, x, y, side, base);
+        drawBase(context, x, y, side, base, sign);
     } else if (sheet) {
         context.drawImage(sheet, x, y, side, side);
     } else {   // Windows gave none: the sheet drawn here
@@ -2270,14 +2312,14 @@ async function fileThumbnail(path, width, height, size, blank) {
 // For tools/make-file-icons.sh: the icon of a kind (its sign on a sheet of paper, or its own shape) as a file (.ico, 16 to 48
 // pixels), in base64. Such files give Total Commander's file lists the same signs (see the README).
 async function iconFile(name) {
-    const base = FILE_BASES[name], sign = base ? null : await iconSign(name);
+    const base = FILE_BASES[name], sign = !base || usesSign(base) ? await iconSign(name) : null;
     if (!sign && !base) return '';
     const sizes = [16, 20, 24, 32, 48];
     const images = sizes.map(size => {
         const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size }), context = canvas.getContext('2d', { willReadFrequently: true });
         context.imageSmoothingQuality = 'high';
         if (base) {
-            drawBase(context, 0, 0, size, base);
+            drawBase(context, 0, 0, size, base, sign);
         } else {
             const [left, top, across] = drawSheet(context, 0, 0, size);
             context.drawImage(sign, left, top, across, across);
@@ -2359,6 +2401,8 @@ async function thumbnail(msg) {
     } catch (e) {
         post('log:no thumbnail for ' + msg.path + ': ' + (e && e.message || e));
     }
+    // No picture to be had of it (a model or image that cannot be read): the icon of its kind.
+    if (!picture) picture = await fileThumbnail(msg.path, msg.width, msg.height, msg.icon, msg.blank).catch(() => '');
     post(`thumb:${msg.id}:${picture}`);
 }
 
@@ -3081,7 +3125,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, iconFile, fileMasks, FILE_ICONS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');
