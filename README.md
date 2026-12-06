@@ -93,6 +93,10 @@ is that of everything in it), the largest first once all are counted. Counting h
 background and stops when you move on; links to other folders are listed but not followed. On
 the `..` entry the folder the panel is in is shown.
 
+A list in the status bar (remembered) swaps the children for **Extensions**: every file below
+the folder, at any depth, grouped by its extension, with the total size of each extension (the
+largest first), its share of the folder and the number of files.
+
 ### Audio and video
 
 Audio and video are played by the browser engine's own player. Nothing starts by itself unless

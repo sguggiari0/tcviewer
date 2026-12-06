@@ -80,6 +80,7 @@ const state = {
     scale: 'zoom',   // how an image is sized: zoom (by state.zoom) | fit (shrunk to the view if larger) | fill (as large as the view lets it be)
     scaleChosen: 'zoom',   // the sizing chosen in the status bar, which the next image gets; `scale` differs from it while a fitted or filled image is zoomed by hand
     smooth: 'auto',   // how an enlarged image is drawn: auto (smooth, pixels from 200 %) | nearest | bilinear | bicubic
+    folderBy: 'contents',   // how a folder is shown: contents (its children) | extension (all files below it, by extension)
     materialShape: 'sphere',   // the solid the samples of a material library are made of
     info: '',
 };
@@ -634,11 +635,20 @@ function closeFolder() {
     folderTable = null;
 }
 
+// How a folder is shown: by its direct children ("contents"), or by the extensions of all the
+// files below it ("extension"); chosen in the status bar.
+function setFolderBy(by) {
+    state.folderBy = by;
+    store.set('folder.by', by);
+    if (state.pane === 'folder') render();
+}
+
 // A folder is shown by what it contains: the totals of everything below it, and its direct
 // children with the totals of each. The plugin lists the folder (/list/) and counts the
 // subfolders (/totals/) on background threads; the numbers fill in as they arrive.
 async function showFolder() {
     const turn = renders;
+    state.folderBy = store.get('folder.by') === 'extension' ? 'extension' : 'contents';
     const local = fileUrl(state.path).slice('/file/'.length);   // ends with a slash
     await loadScript('vendor/tabulator/tabulator.min.js');
     const response = await fetch('/list/' + local + '?' + state.id);
@@ -673,6 +683,59 @@ async function showFolder() {
     $('fd-created').textContent = formatDate(listing.created);
     $('fd-attributes').textContent = attributes.join(', ');
     $('fd-attributes').hidden = $('fd-attributes-label').hidden = !attributes.length;
+
+    // By extension: everything below the folder, counted by the plugin in one go and shown as one
+    // row per extension, the largest first.
+    if (state.folderBy === 'extension') {
+        closeFolder();
+        show('folder');
+        pending = 1;
+        const built = folderTable = new Tabulator($('fd-grid'), {
+            data: [],
+            index: 'ext',
+            height: '100%',
+            layout: 'fitColumns',
+            placeholder: 'Counting…',
+            selectableRows: 1,
+            columnDefaults: { headerSortTristate: true },
+            columns: [
+                {
+                    title: 'Extension', field: 'ext', widthGrow: 3, minWidth: 140, sorter: 'string',
+                    formatter: cell => Object.assign(document.createElement('span'), { className: 'fd-file', textContent: cell.getValue() || '(none)' }),
+                },
+                { title: 'Size', field: 'bytes', width: 92, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number', formatter: cell => formatSize(cell.getValue()) },
+                {   // the size once more, as a bar relative to the largest extension
+                    title: '', field: 'share', width: 90, headerSort: false, formatter: 'progress',
+                    formatterParams: () => ({ min: 0, max: largest || 1, color: 'color-mix(in srgb, var(--fg) 30%, transparent)' }),
+                },
+                {   // its part of the folder's size
+                    title: 'Share', field: 'part', width: 84, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number',
+                    formatter: cell => (cell.getValue() * 100).toFixed(cell.getValue() < 0.1 ? 1 : 0) + ' %',
+                },
+                {
+                    title: 'Files', field: 'files', width: 104, hozAlign: 'right', headerHozAlign: 'right', sorter: 'number',
+                    formatter: cell => plural(cell.getValue(), 'file'),
+                },
+            ],
+            initialSort: [{ column: 'bytes', dir: 'desc' }],
+        });
+        summarize();
+        await new Promise(resolve => built.on('tableBuilt', resolve));   // it cannot be filled or sorted before
+        if (state.pane === 'folder' && folderTable === built) $('folder').querySelector('.tabulator-tableholder')?.focus({ preventScroll: true });
+        const result = await fetch('/totals/' + local + '?by=ext&' + state.id).then(response => response.ok ? response.json() : null).catch(() => null);
+        if (turn !== renders || folderTable !== built) return;
+        pending = 0;
+        if (result && result.complete) {
+            Object.assign(totals, { files: result.files, folders: result.folders, bytes: result.bytes, denied: result.denied });
+            largest = result.extensions.reduce((max, entry) => Math.max(max, entry.bytes), 0);
+            await built.setData(result.extensions.map(entry => ({ ext: entry.ext, bytes: entry.bytes, share: entry.bytes, part: result.bytes ? entry.bytes / result.bytes : 0, files: entry.files })));
+            built.setSort('bytes', 'desc');
+        } else {
+            totals.denied++;
+        }
+        summarize();
+        return;
+    }
 
     closeFolder();
     show('folder');   // Tabulator measures its container, so that has to be visible first
@@ -2835,6 +2898,8 @@ function updateStatus() {
     $('st-scale').textContent = SCALE_NAMES[state.scaleChosen];
     $('st-smooth').hidden = !(image && state.ext !== 'svg');   // a vector picture has no pixels to enlarge
     $('st-smooth').textContent = SMOOTH_NAMES[state.smooth];
+    $('st-folder').hidden = !(file && state.pane === 'folder');
+    $('st-folder').textContent = FOLDER_VIEWS[state.folderBy];
     $('st-autoplay').hidden = !(file && state.pane === 'media' && state.kind !== 'still');
     $('st-shape').hidden = !(file && state.pane === 'material');
     $('st-shape').textContent = MATERIAL_SHAPES[state.materialShape];
@@ -2931,6 +2996,8 @@ function openMenu(button, entries) {
 window.addEventListener('pointerdown', e => { if (menuOwner && !e.target.closest('#st-menu') && !menuOwner.contains(e.target)) closeMenu(); }, true);
 window.addEventListener('blur', closeMenu);
 
+const FOLDER_VIEWS = { contents: 'Contents', extension: 'Extensions' };
+$('st-folder').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(FOLDER_VIEWS).map(by => ({ label: FOLDER_VIEWS[by], on: state.folderBy === by, pick: () => setFolderBy(by) }))));
 const SCALE_NAMES = { zoom: 'Zoom', fit: 'Fit', fill: 'Fill' };
 $('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SCALE_NAMES).map(scale => ({ label: SCALE_NAMES[scale], on: state.scaleChosen === scale, pick: () => setScale(scale) }))));
 const SMOOTH_NAMES = { auto: 'Auto', nearest: 'Nearest', bilinear: 'Bilinear', bicubic: 'Bicubic' };
@@ -3025,7 +3092,7 @@ function search(msg) {
     } else if (state.pane === 'binary') {
         return void findInBinary(msg.text, msg);   // says itself what it found
     } else if (state.pane === 'folder' && folderTable) {   // by name, in all of the list (only the rows in view are on the page)
-        found = searchTable(msg, folderTable, 'name');
+        found = searchTable(msg, folderTable, state.folderBy === 'extension' ? 'ext' : 'name');
     } else if (state.pane === 'archive' && archiveTable) {
         found = searchTable(msg, archiveTable, 'name');
     } else if (state.pane === 'table' && table) {

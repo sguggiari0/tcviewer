@@ -317,6 +317,7 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   png/<path>     an image file converted to PNG (for formats the browser cannot decode)
 //   list/<path>    what is directly in a folder, as JSON
 //   totals/<path>  the number and size of all files below a folder, as JSON
+//                  (?by=ext: also by extension)
 //   media/<path>   details of an audio or video file, as JSON
 //   thumb/<path>   the picture Windows has for a file (video frame, album cover), as PNG
 //   icon/<path>    the file's icon, as PNG
@@ -564,8 +565,10 @@ std::string ListFolder(const std::wstring& folder) {
 
 // Counts everything below a folder, as JSON. Links to other folders are counted but not
 // followed. Gives up (complete: false) when `epoch` moves on: the view shows something else.
-std::string FolderTotals(const std::wstring& folder, const std::atomic<long>& epoch, long mine) {
+// byExtension: also the files and bytes of each extension (in lower case; "" for none).
+std::string FolderTotals(const std::wstring& folder, const std::atomic<long>& epoch, long mine, bool byExtension = false) {
     ULONGLONG files = 0, folders = 0, bytes = 0, denied = 0;
+    std::map<std::wstring, std::pair<ULONGLONG, ULONGLONG>> extensions;   // extension -> files, bytes
     std::vector<std::wstring> pending{folder};
     while (!pending.empty() && epoch.load() == mine) {
         std::wstring current = std::move(pending.back());
@@ -579,7 +582,17 @@ std::string FolderTotals(const std::wstring& folder, const std::atomic<long>& ep
         do {
             if (!(item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
                 files++;
-                bytes += ((ULONGLONG)item.nFileSizeHigh << 32) | item.nFileSizeLow;
+                const ULONGLONG size = ((ULONGLONG)item.nFileSizeHigh << 32) | item.nFileSizeLow;
+                bytes += size;
+                if (byExtension) {
+                    const wchar_t* dot = wcsrchr(item.cFileName, L'.');
+                    std::wstring extension = dot && dot != item.cFileName && dot[1] ? dot + 1 : L"";
+                    CharLowerBuffW(extension.data(), (DWORD)extension.size());
+                    // A tree with more kinds of extension than anyone would read: the rest counts as one.
+                    auto& entry = extensions.size() < 20000 || extensions.count(extension) ? extensions[extension] : extensions[L"*"];
+                    entry.first++;
+                    entry.second += size;
+                }
             } else if (!IsDotEntry(item)) {
                 folders++;
                 if (!(item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) pending.push_back(current + item.cFileName + L"\\");
@@ -587,8 +600,18 @@ std::string FolderTotals(const std::wstring& folder, const std::atomic<long>& ep
         } while (FindNextFileW(find, &item));
         FindClose(find);
     }
-    return Utf8(Format(L"{\"files\":%llu,\"folders\":%llu,\"bytes\":%llu,\"denied\":%llu,\"complete\":%ls}", files, folders, bytes,
-                       denied, pending.empty() ? L"true" : L"false"));
+    std::wstring json = Format(L"{\"files\":%llu,\"folders\":%llu,\"bytes\":%llu,\"denied\":%llu,\"complete\":%ls", files, folders, bytes,
+                               denied, pending.empty() ? L"true" : L"false");
+    if (byExtension) {
+        json += L",\"extensions\":[";
+        bool first = true;
+        for (const auto& [extension, count] : extensions) {
+            json += Format(L"%ls{\"files\":%llu,\"bytes\":%llu,\"ext\":", first ? L"" : L",", count.first, count.second) + Json(extension) + L"}";
+            first = false;
+        }
+        json += L"]";
+    }
+    return Utf8(json + L"}");
 }
 
 // --- programs (exe, dll, ...) ----------------------------------------------------
@@ -977,7 +1000,7 @@ DWORD WINAPI JobThread(void* param) {
     else if (job->target.route == L"list")
         job->body = ListFolder(job->target.path);
     else
-        job->body = FolderTotals(job->target.path, *job->epoch, job->mine);
+        job->body = FolderTotals(job->target.path, *job->epoch, job->mine, QueryValue(job->target.query, L"by") == L"ext");
     if (SUCCEEDED(com)) CoUninitialize();
     PostMessageW(G().park, WM_JOB_DONE, 0, (LPARAM)job);
     return 0;
