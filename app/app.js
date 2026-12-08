@@ -1365,9 +1365,11 @@ async function loadModel(path, ext, stamp, current = () => true) {
 // Where the camera stands for the first view: to the front right, a little above, as far away
 // as it takes for a sphere of this radius to be in a picture of this shape.
 const MODEL_VIEW = [0.9, 0.55, 1];
-function frameModel(THREE, camera, center, radius) {
+function frameModel(THREE, camera, center, radius, back = false) {
     const half = THREE.MathUtils.degToRad(camera.fov) / 2, narrow = Math.min(half, Math.atan(Math.tan(half) * camera.aspect));
-    camera.position.copy(center).add(new THREE.Vector3(...MODEL_VIEW).normalize().multiplyScalar(radius * 1.08 / Math.sin(narrow)));
+    const from = new THREE.Vector3(...MODEL_VIEW).normalize();
+    if (back) from.set(-from.x, from.y, -from.z);   // turned half round about the upright axis
+    camera.position.copy(center).add(from.multiplyScalar(radius * 1.08 / Math.sin(narrow)));
     camera.lookAt(center);
 }
 
@@ -1387,6 +1389,8 @@ async function modelThumbnail(path, ext, width, height) {
             if (node.isLight) node.visible = false;
             if (!node.isMesh) return;
             if (!hasMaterials) node.material = solid;
+            // Seen from behind, a surface with one side would not be there at all: both sides are drawn.
+            else for (const material of [].concat(node.material || [])) material.side = THREE.DoubleSide;
         });
         // Textures arrive after the model: they are given a moment (a second and a half at most).
         for (const until = Date.now() + 1500; hasMaterials && Date.now() < until && !settled();) await new Promise(resolve => setTimeout(resolve, 30));
@@ -1399,7 +1403,9 @@ async function modelThumbnail(path, ext, width, height) {
         lamp.position.set(0.25, 0.35, 1);
         camera.add(lamp);
         scene.add(object, camera, new THREE.AmbientLight(0xffffff, hasMaterials ? 0.1 : 0.5));
-        frameModel(THREE, camera, center, radius * 0.74);   // a sphere is a generous measure: closer fills the picture better
+        // From the other side than the view starts from: that is the side a model faces. (A sphere
+        // is a generous measure: closer fills the picture better.)
+        frameModel(THREE, camera, center, radius * 0.74, true);
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
         renderer.render(scene, camera);
@@ -1624,6 +1630,15 @@ async function showModel() {
         skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view,
         gridStep: meter ? '1 m' : '1' + (convention.stated && convention.unit ? ' ' + convention.unit : ' unit'),   // from line to line of the grid
         home: () => { moved = false; modelView = null; fit(); fly.look.setFromQuaternion(camera.quaternion, 'YXZ'); moved = fly.on; },
+        // Looks from where a view() said.
+        setView: seen => {
+            controls.target.fromArray(seen.target);
+            camera.position.fromArray(seen.position);
+            controls.update();
+            moved = true;
+            if (fly.on) fly.look.setFromQuaternion(camera.quaternion, 'YXZ');
+            draw();
+        },
         setFly, flying: () => fly.on,
         // A key of the flying camera went down or up; false if it is none of them (or nobody flies).
         flyKey: (key, down, fast) => {
@@ -2839,7 +2854,59 @@ async function render() {
     if (turn === renders) { updateStatus(); reportPercent(); }
 }
 
+// --- where one was in a file ---------------------------------------------------
+// A file one comes back to (after looking at another, or because it changed and is shown anew)
+// is shown as it was left: scrolled as far, zoomed as much, a model seen from the same place.
+// Kept while this view lives: closing Quick View or Lister forgets it (see clear()).
+const places = new Map();   // path -> { pane, raw, top, left, ... }
+// What scrolls in the pane on screen, if it is an element (the editor scrolls by itself).
+const placeBox = () => state.pane === 'table' ? $('grid').querySelector('.tabulator-tableholder') :
+    state.pane === 'folder' ? $('fd-grid').querySelector('.tabulator-tableholder') :
+    state.pane === 'archive' ? $('ar-grid').querySelector('.tabulator-tableholder') :
+    ['preview', 'image', 'office', 'font', 'program', 'binary', 'material'].includes(state.pane) ? $(state.pane) : null;
+
+function keepPlace() {
+    if (!state.path || !state.loadedId || state.pane === 'message') return;
+    const place = { pane: state.pane, raw: state.raw }, box = placeBox();
+    if (state.pane === 'editor') Object.assign(place, { top: editor.session.getScrollTop(), left: editor.session.getScrollLeft() });
+    else if (state.pane === 'model') place.view = model ? model.view(true) : null;
+    else if (box) Object.assign(place, { top: box.scrollTop, left: box.scrollLeft });
+    if (state.pane === 'image') Object.assign(place, { zoom: state.zoom, scale: state.scale, chosen: state.scaleChosen });
+    places.delete(state.path);   // the last one looked at is the last one forgotten
+    places.set(state.path, place);
+    if (places.size > 300) places.delete(places.keys().next().value);
+}
+
+function restorePlace() {
+    const place = places.get(state.path), id = state.id;
+    if (!place || place.pane !== state.pane || place.raw !== state.raw) return;
+    if (place.pane === 'editor') {
+        editor.session.setScrollTop(place.top);
+        editor.session.setScrollLeft(place.left);
+    } else if (place.pane === 'model') {
+        if (model && place.view) model.setView(place.view);
+    } else {
+        if (place.pane === 'image' && state.image) {
+            Object.assign(state, { zoom: place.zoom, scale: place.scale, scaleChosen: place.chosen });
+            layoutImage();
+        }
+        // What is shown may still be growing (pictures arriving, a table being built): the place is
+        // set again a few times, as long as nobody has scrolled in between.
+        let last = -1;
+        const put = () => {
+            const box = placeBox();
+            if (!box || id !== state.id || (last >= 0 && Math.abs(box.scrollTop - last) > 1)) return;
+            box.scrollTo(place.left, place.top);
+            last = box.scrollTop;
+        };
+        put();
+        for (const delay of [60, 250, 800]) setTimeout(put, delay);
+    }
+    reportPercent();
+}
+
 async function load(msg) {
+    keepPlace();   // of the file shown until now
     const id = state.id = msg.id;
     renders++;
     if (stepWorker) stepWorker.terminate();   // a model still being read is not waited for
@@ -2861,10 +2928,12 @@ async function load(msg) {
     await render();
     if (id !== state.id) return;
     state.loadedId = id;
+    restorePlace();
     post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms`);
 }
 
 function clear() {
+    places.clear();   // the view was closed: the next file starts afresh
     state.id = state.loadedId = 0;
     renders++;
     state.text = state.path = '';

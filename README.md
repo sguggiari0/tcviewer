@@ -226,7 +226,7 @@ that happens to open it, and what is text is to be told from what is not at a gl
 | Folders, archives, disc images, Office files, programs | The icons Total Commander shows for them |
 
 **Thumbnails.** In Total Commander's thumbnail view a file gets a picture of what is in it where
-there is one: a 3D model on a clear ground, from the direction of the first view (with its
+there is one: a 3D model on a clear ground, seen from its front, the side opposite to where the view starts from (with its
 materials and textures if it has any, in plain grey if not); a Photoshop file's flattened
 picture; an SVG file's drawing; and what Windows has (a frame of a video, the cover of a song,
 the first page of a PDF). Else it gets the icon of its kind from the table above, as large as
@@ -290,6 +290,13 @@ first 16 KB, or with **All** in the status bar the whole file, whatever its size
 is in view is read). Searching (Ctrl+F, or Total Commander's F7) looks through the bytes
 of the part shown: for the text, in UTF-8 and UTF-16, wherever in a row it begins or ends,
 and for bytes written in hexadecimal (`4d 5a 90`). What is found is marked in both columns.
+
+## Coming back to a file
+
+A file is shown as it was left when you come back to it while the view stays open, as when
+moving through files with Quick View: scrolled as far, an image zoomed as much, a model seen
+from the same place. The same holds when a file changed and is shown anew. Closing Quick View
+or Lister forgets all of it: the next time, every file starts at its beginning.
 
 ## Keys
 
@@ -392,7 +399,7 @@ actions given on the command line (load, next, close, script in the page, screen
 harness and checks that each is shown in the view meant for its kind (`test/expect.sh`), that
 files which are not what their extension says are declined, and that the page reported no
 script errors. `test/mtl-paths.sh` checks that OBJ models find their material libraries and
-textures however these are named.
+textures however these are named. `test/places.sh` checks that a file comes back as it was left.
 
 Two tests use the real Total Commander, each in an instance of its own that is closed again
 at the end. Your own configuration is only read:
