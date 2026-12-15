@@ -48,7 +48,7 @@ versions gave it.
 | Office documents (`docx`, `odt`, `rtf`, `pptx`) | Pages with the text, formatting, tables and pictures; slides |
 | Spreadsheets (`xlsx`, `ods`) | Sortable table per sheet |
 | Fonts (`ttf`, `otf`, `woff`, `woff2`) | Specimen set in the font, with its names and every character |
-| 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`, `usd*`, `x3d`, `x`, `wrl`, `step`) | The model, to turn, move and zoom; wireframe, plain, textured or lit; skeleton and animation |
+| 3D models (`obj`, `stl`, `ply`, `gltf` / `glb`, `fbx`, `dae`, `3mf`, `3ds`, `usd*`, `x3d`, `x`, `wrl`, `step`) | The model, to turn, move and zoom; wireframe, plain, textured, either with its wireframe over it, or lit; skeleton and animation |
 | Block assets (`.blocks`) | The models and scenes as 3D views; or raw |
 | Material libraries (`mtl`) | Each material as a sphere, with its colours and textures; or raw |
 | Programs (`exe`, `dll`, `sys`, Total Commander plugins, …) | Icon, description, version, company, and what the file is |
@@ -227,9 +227,14 @@ the wheel sets the speed and Shift goes four times as fast.
 
 A list in the status bar switches how the model is drawn (remembered): **Wire** (black wireframe),
 **Solid** (plain grey, lit from beside the camera), **Textured** (its materials and textures,
-lit the same way and softly from all around) and **Lit** (its materials under the lights the
-file itself contains). Only what a file has is on offer: an STL file has no materials, so
-there is no Textured; most files have no lights, so there is no Lit. A model with a skeleton
+lit the same way and softly from all around), **Solid wire** and **Textured wire** (the model
+as in Solid or in Textured, with the lines of the wireframe over it: how the surfaces look and
+how they are built at once) and **Lit** (its materials under the lights the file itself
+contains). Only what a file has is on offer: an STL file has no materials, so there is no
+Textured and no Textured wire (where one of them is chosen, such a model is drawn as in Solid
+or in Solid wire); most files have no lights, so there is no Lit. The lines darken what is
+under them once: a mesh so fine that its lines lie one upon the other gets darker, not black,
+and still shows what it is covered with. A model with a skeleton
 gets **Skeleton** (show the bones) and **Skin** (hide the meshes) under **Show**; one with animations gets
 **Play** (also Space) and, if there are several, a list of them.
 
@@ -540,7 +545,9 @@ the tables of text files (the cases are in `test/table-cases.js`: the tables fou
 texts of many shapes, and the rows of CSV texts, malformed ones among them; every value and
 key of a text must be somewhere in what is shown), how a JSON file is shown (as tables where
 it is mostly tables, Table / Formatted / Raw, tabs, a text that is no JSON) and that a table
-stays as it is looked at while its file changes. `test/thumbs.sh` checks
+stays as it is looked at while its file changes. `test/modes.sh` checks the ways a model is
+drawn: which are on offer for what a file holds, and that Solid wire and Textured wire draw
+the surfaces and the lines over them. `test/thumbs.sh` checks
 the thumbnails (the harness's `thumb` action asks for one and says what is in it): that the
 outermost pixels of a picture are the edges of its thumbnail, that a small picture is not
 enlarged and a photo is turned, and that a model is inside with all of it and fills the

@@ -71,7 +71,7 @@ const state = {
     sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
     sheet: 0,
     autoplay: false,
-    modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
+    modelMode: '',   // how a 3D model is drawn: wire | solid | solidwire | textured | texturedwire | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
     tabled: false,   // a JSON file is on screen as its tables (see showJsonTable)
     forceTable: false,   // ... because that was asked for on this file, whatever it is like
@@ -1624,8 +1624,12 @@ const MODEL_LOADERS = { obj: ['OBJLoader'], stl: ['STLLoader'], ply: ['PLYLoader
     '3mf': ['3MFLoader', 'ThreeMFLoader'], '3ds': ['TDSLoader'], usd: ['USDLoader'], usda: ['USDLoader'], usdc: ['USDLoader'], usdz: ['USDLoader'], wrl: ['VRMLLoader'] };
 const MODEL_TEXT = /^(obj|dae|gltf|x3d|x|usda|wrl|step|stp|blocks)$/;   // formats that can also be read as text
 // The ways to look at a model, in the order of the status bar. Which are on offer depends on
-// what the file holds: "textured" needs materials, "lit" lights of the file's own.
-const MODEL_MODES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
+// what the file holds: "textured" needs materials, "lit" lights of the file's own. "Solid
+// wire" and "Textured wire" are the model as in Solid and in Textured, with the lines of Wire
+// over it (LINED: the way the surfaces are drawn under the lines).
+const MODEL_MODES = { wire: 'Wire', solid: 'Solid', solidwire: 'Solid wire', textured: 'Textured', texturedwire: 'Textured wire', lit: 'Lit' };
+const LINED = { solidwire: 'solid', texturedwire: 'textured' };
+const modeName = mode => MODEL_MODES[mode] || '';
 // What a format lays down about its coordinates, where it does: which axis points up, whether
 // the axes are right- or left-handed, and the unit of length. (Formats that leave it to the
 // file, or say nothing, are dealt with in modelConvention.)
@@ -1656,7 +1660,7 @@ function closeModel() {
     closing.observer.disconnect();
     closing.controls.dispose();
     if (closing.environment) closing.environment.dispose();
-    const materials = new Set([closing.wire, closing.solid]);
+    const materials = new Set([closing.wire, closing.solid, closing.wires.overrideMaterial]);
     for (const scene of [closing.scene, closing.compass]) scene.traverse(node => {
         if (node.geometry && node.geometry.dispose) node.geometry.dispose();
         for (const material of [].concat(node.material || [], node.userData.material || [])) materials.add(material);
@@ -2275,7 +2279,7 @@ async function showModel() {
     const played = anew && model ? { clip: model.clip, playing: model.playing } : null;   // the same model, shown anew: its animation goes on
     closeModel();
     show('model');
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });   // (the stencil: for the lines of Solid wire and Textured wire)
     renderer.setPixelRatio(window.devicePixelRatio || 1);
     renderer.autoClear = false;
     // Light from all around (a plain room), which is also what shiny materials reflect.
@@ -2305,6 +2309,7 @@ async function showModel() {
         renderer.setViewport(0, 0, width, height);
         renderer.clear();
         renderer.render(scene, camera);
+        if (state.modelMode in LINED) renderer.render(wires, camera);   // the model once more, as lines over its surfaces
         // The names, each over its model where that is on screen now, the nearer ones over the farther.
         if (labels && state.showNames) for (const one of names) {
             const at = spot.copy(one.at).project(camera), seen = at.z > -1 && at.z < 1;
@@ -2426,6 +2431,16 @@ async function showModel() {
     // The skeleton, as lines from joint to joint (drawn over everything).
     const skeleton = counts.bones ? new THREE.SkeletonHelper(object) : null;
     if (skeleton) scene.add(skeleton);
+    // For Solid wire and Textured wire, the model is drawn a second time, as lines over its surfaces: by a
+    // scene that holds it too (it is not moved there: it stays where it is) and draws
+    // everything in it with one material. The lines darken what is under them, and every
+    // point of the picture once only (the stencil counts): where a mesh is so fine that its
+    // lines lie one upon the other, it gets darker, not black, and still shows what it is covered with.
+    const wires = new THREE.Scene();
+    wires.children.push(object);
+    wires.matrixWorldAutoUpdate = false;   // (the first scene has seen to that)
+    wires.overrideMaterial = new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.45, depthWrite: false,
+        stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 0, stencilZPass: THREE.IncrementStencilOp });
     model = {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
         skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view, labels,
@@ -2443,7 +2458,8 @@ async function showModel() {
         items: blocks ? blocks.items : [], allItems: ext === 'blocks',
         wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.55 }),   // a pixel wide is as thin as lines get; fainter, they look finer
         solid: Object.assign(modelSolid(THREE), { side: (several ? state.selection.files.some(file => /^(step|stp)$/.test(extensionOf(file.path))) : ext === 'step' || ext === 'stp') ? THREE.DoubleSide : THREE.FrontSide }),
-        modes: counts.surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(counts.lights ? ['lit'] : [])] : [],
+        modes: counts.surfaces ? ['wire', 'solid', 'solidwire', ...(hasMaterials ? ['textured', 'texturedwire'] : []), ...(counts.lights ? ['lit'] : [])] : [],
+        wires,   // (see MODEL_MODES)
     };
     state.showSkeleton = store.get('model.skeleton') === '1';
     state.showSkin = true;
@@ -2466,26 +2482,38 @@ async function showModel() {
 }
 
 // Switches how the model is drawn: as a wireframe; shaded in plain grey; with its own
-// materials and textures; or with those under the lights the file itself contains. In the
-// first three the light comes from beside the camera (and, softly, from all around).
+// materials and textures; either of the two with the lines of the wireframe over it; or with
+// its materials under the lights the file itself contains. But for the last, the light comes
+// from beside the camera (and, softly, from all around).
 function setModelMode(wanted, remember = true) {
     if (!model) return;
     if (remember) store.set('model.mode', wanted);
-    const modes = model.modes, mode = modes.includes(wanted) ? wanted : modes.includes('textured') ? 'textured' : modes.includes('solid') ? 'solid' : '';
+    // What a model does not have: without materials, plain grey takes the place of them (with the lines, if they were asked for).
+    const modes = model.modes, mode = modes.includes(wanted) ? wanted : wanted === 'texturedwire' && modes.includes('solidwire') ? 'solidwire' :
+        modes.includes('textured') ? 'textured' : modes.includes('solid') ? 'solid' : '';
     state.modelMode = mode;
+    // With lines over them (drawn by paint), the surfaces are as in Solid or as in Textured.
+    const lined = mode in LINED, look = LINED[mode] || mode;
+    // Under the lines, the surfaces stand back a little, in the depth of the picture only: else lines and surfaces, which are in the same place, would hide each other in turn.
+    const stand = material => {
+        const own = material.userData.offset || (material.userData.offset = [material.polygonOffset, material.polygonOffsetFactor, material.polygonOffsetUnits]);
+        Object.assign(material, { polygonOffset: lined || own[0], polygonOffsetFactor: own[1] + (lined ? 1 : 0), polygonOffsetUnits: own[2] + (lined ? 1 : 0) });
+    };
+    stand(model.solid);
     model.root.traverse(node => {
         if (node.isMesh) {
-            node.material = mode === 'wire' ? model.wire : mode === 'solid' ? model.solid : node.userData.material;
-            if (node.userData.colors) node.instanceColor = mode === 'wire' || mode === 'solid' ? null : node.userData.colors;   // block solids: their colours only with their materials
+            node.material = look === 'wire' ? model.wire : look === 'solid' ? model.solid : node.userData.material;
+            if (node.userData.colors) node.instanceColor = look === 'wire' || look === 'solid' ? null : node.userData.colors;   // block solids: their colours only with their materials
             node.visible = node.userData.shown !== false && (state.showSkin || !model.hasSkin);
+            [].concat(node.userData.material || []).forEach(stand);
         }
         if (node.isLight) node.visible = mode === 'lit' && node.userData.shown !== false;
     });
     model.lamp.visible = mode !== 'lit';
-    model.lamp.intensity = mode === 'solid' ? 2.4 : 1.6;
+    model.lamp.intensity = look === 'solid' ? 2.4 : 1.6;
     model.fill.visible = mode === 'lit';
     model.scene.environment = mode === 'lit' ? null : model.environment;
-    model.scene.environmentIntensity = mode === 'solid' ? 0.35 : 1;
+    model.scene.environmentIntensity = look === 'solid' ? 0.35 : 1;
     if (model.skeleton) model.skeleton.visible = state.showSkeleton;
     model.grid.visible = state.showGrid;
     model.axes.visible = state.showAxes;
@@ -3896,7 +3924,7 @@ function updateStatus() {
     $('st-play').textContent = model && model.playing ? 'Pause' : 'Play';
     $('st-clip').hidden = !(rigged && model.clips.length > 1);
     if (rigged && model.clips.length > 1) $('st-clip').textContent = model.clips[model.clip].name || `Animation ${model.clip + 1}`;
-    $('st-model').textContent = MODE_NAMES[state.modelMode] || '';
+    $('st-model').textContent = modeName(state.modelMode);
     if (menuOwner && menuOwner.hidden) closeMenu();
     $('st-zoom').textContent = Math.round(state.shownZoom * 100) + '%';
     $('st-enc').textContent = file ? state.encoding : '';
@@ -3983,8 +4011,7 @@ $('st-scale').addEventListener('click', e => openMenu(e.currentTarget, () => Obj
 const SMOOTH_NAMES = { auto: 'Auto', nearest: 'Nearest', bilinear: 'Bilinear', bicubic: 'Bicubic' };
 $('st-smooth').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(SMOOTH_NAMES).map(smooth => ({ label: SMOOTH_NAMES[smooth], on: state.smooth === smooth, pick: () => setSmooth(smooth) }))));
 $('st-shape').addEventListener('click', e => openMenu(e.currentTarget, () => Object.keys(MATERIAL_SHAPES).map(shape => ({ label: MATERIAL_SHAPES[shape], on: state.materialShape === shape, pick: () => setMaterialShape(shape) }))));
-const MODE_NAMES = { wire: 'Wire', solid: 'Solid', textured: 'Textured', lit: 'Lit' };
-$('st-model').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.modes.map(mode => ({ label: MODE_NAMES[mode], on: mode === state.modelMode, pick: () => setModelMode(mode) })) : []));
+$('st-model').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.modes.map(mode => ({ label: modeName(mode), on: mode === state.modelMode, pick: () => setModelMode(mode) })) : []));
 // The camera: turning about the model, or flying through it.
 $('st-fly').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [...[false, true].map(fly => ({ label: fly ? 'Fly' : 'Orbit', on: model.flying() === fly, pick: () => {
     model.setFly(fly);
