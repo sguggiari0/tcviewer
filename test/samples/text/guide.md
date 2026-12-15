@@ -61,3 +61,10 @@ plain block without a language
 Inline HTML is allowed but sanitized: <span style="color: #a6e22e">green text</span>,
 <script>document.title = 'SCRIPT RAN'</script>and the script next to it must not run.
 <img src="x" onerror="document.title = 'HANDLER RAN'" width="1" height="1">
+
+Tags that are opened and never closed are shown as the text they are, and what follows them
+stays where it is: the <title> of a page, an Array<S> of things, a placeholder like <file>.
+
+<!-- a comment that never ends does not take the rest of the file with it
+
+The last line of the guide.

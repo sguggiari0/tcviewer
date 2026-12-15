@@ -288,27 +288,191 @@ function highlightCodeBlocks(root) {
     }
 }
 
+// HTML written into a Markdown file must not make what follows it disappear, which a stray tag
+// can do: after "<title>" or "<script>" the browser reads no more HTML, what is in a <select>
+// or an <option> is not shown, and an unclosed <s> strikes out all the rest. So:
+//   - an opening tag that is never closed is shown as the text it is: `tool <name>`, `Array<S>`.
+//     The same goes for an empty element that says nothing (`<input>`, `<source>` without
+//     attributes), and for a tag or comment that is cut off (it runs into the next "<", into
+//     a quote that is never closed, or to the end);
+//   - the tags of elements whose content is not read as HTML are always text (GitHub does the
+//     same: the "disallowed raw HTML" of its Markdown, and a few more of the kind here);
+//   - a comment, a processing instruction, a CDATA section, a script or preformatted text that
+//     never ends is no HTML at all: it would run to the end of the file;
+//   - elements that do not show what is in them are taken out by the sanitizer, which leaves
+//     their content in place (see markdownHtml).
+const TEXT_TAG = /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext|noscript|template|select|frameset)(?:[\s/>]|$))/gi;
+const VOID_TAGS = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+const BARE_TAGS = /^(?:br|hr|wbr)$/;   // the empty elements that say something without attributes
+// Elements whose end tag may be left out, and the ones they are part of: such a tag is HTML
+// where it stands by itself, where it has attributes, or inside one of these (which is closed).
+const OPEN_ENDED_TAGS = /^(?:p|li|dt|dd|tr|td|th|thead|tbody|tfoot|caption|colgroup|rt)$/;
+const HOLDER_TAGS = ['ul', 'ol', 'dl', 'table', 'colgroup', 'ruby'];
+// How a piece of HTML begins: a comment (1), a declaration, an instruction or an end tag that
+// is none (2), or a tag: the slash of a closing one (3) and its name (4). And what a tag goes
+// on with: attributes, a value in quotes running to the closing quote.
+const HTML_START = /<(?:(!--)|([!?]|\/(?![a-zA-Z]))|(\/?)([a-zA-Z][^\s/><]*))/g;
+const HTML_REST = /(?:[\s/]+|[^\s/><"'=][^\s/><=]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'><][^\s><]*)?)?)*/y;
+const COMMENT_END = /--!?>/g;
+// How HTML that runs until its end mark begins, and that mark (for an element: its end tag).
+const HTML_ENDS = [[/^ {0,3}<!--/, '-->', 2], [/^ {0,3}<\?/, '?>', 0], [/^ {0,3}<!\[CDATA\[/, ']]>', 0], [/^ {0,3}<![A-Z]/i, '>', 0], [/^ {0,3}<(script|style|textarea|pre)(?=[\s>])/i, '', 0]];
+let endlessHtml = 0;   // how many such pieces without an end the file being read had so far
+
+// Whether the text begins with HTML of such a kind that has no end: that is no HTML.
+function isEndlessHtml(src) {
+    // A file full of them is left to marked from here on, which takes each as HTML to the end of
+    // the file (as text it would take marked ever longer); what does not end in there is made
+    // text all the same (see markStrayTags).
+    if (endlessHtml > 20) return false;
+    for (const [start, end, overlap] of HTML_ENDS) {
+        const match = start.exec(src);
+        if (!match) continue;
+        const found = end ? src.indexOf(end, match[0].length - overlap) >= 0 : new RegExp(`</${match[1]}>`, 'i').test(src);
+        if (!found) endlessHtml++;
+        return !found;
+    }
+    return false;
+}
+
+// The pieces of HTML in a text that matter here, read as a browser reads them: the tags, each
+// with where it is (at), its name, whether it closes, and its text; and whatever is cut off
+// (cut): a comment without its end, a tag that does not get to its ">" (it runs into another
+// "<", into a quote that is never closed, or into the end of the text). What is cut off is to
+// become text, so the search goes on right behind its beginning: what follows is looked at for
+// itself. (Where the end marks are last is found once: a text full of beginnings without an
+// end is not searched to its end for each.)
+function htmlPieces(text) {
+    const pieces = [], lastComment = Math.max(text.lastIndexOf('-->'), text.lastIndexOf('--!>')), lastEnd = text.lastIndexOf('>');
+    HTML_START.lastIndex = 0;
+    for (let start; (start = HTML_START.exec(text));) {
+        const at = start.index;
+        if (start[1]) {   // a comment: to its end mark
+            if (at + 2 > lastComment) {
+                pieces.push({ at, cut: true });
+            } else {
+                COMMENT_END.lastIndex = at + 2;
+                COMMENT_END.exec(text);
+                HTML_START.lastIndex = COMMENT_END.lastIndex;
+            }
+        } else if (start[2]) {   // to the next ">", with no "<" on the way
+            const end = at > lastEnd ? -1 : text.indexOf('>', at), next = end < 0 ? -1 : text.indexOf('<', at + 1);
+            if (end < 0 || (next >= 0 && next < end)) pieces.push({ at, cut: true });
+            else HTML_START.lastIndex = end + 1;
+        } else {
+            HTML_REST.lastIndex = HTML_START.lastIndex;
+            HTML_REST.exec(text);
+            const end = HTML_REST.lastIndex, whole = text[end] === '>';
+            pieces.push({ at, cut: !whole, close: !!start[3], name: start[4].toLowerCase(), tag: text.slice(at, whole ? end + 1 : end) });
+            HTML_START.lastIndex = whole ? end + 1 : end;
+        }
+    }
+    return pieces;
+}
+
+// Makes text of the tags that are not HTML (see above) in what marked made of a file.
+function markStrayTags(tokens) {
+    // The HTML and the text of the file in order, each with the stretch of text it is in (a
+    // paragraph, a heading, a cell; however deep in emphasis or links): 0 for HTML by itself.
+    // (Not what is in the text that stands for a picture: that is no HTML.)
+    const parts = [];
+    let stretches = 0;
+    const collect = (list, stretch) => { for (const token of list) token.type === 'image' ? 0 : token.tokens ? collect(token.tokens, stretch) : parts.push([token, stretch]); };
+    const walk = blocks => {
+        for (const token of blocks) {
+            if (token.type === 'table') for (const cell of [...token.header, ...token.rows.flat()]) collect(cell.tokens, ++stretches);
+            else if (token.type === 'list') for (const item of token.items) walk(item.tokens);
+            else if (token.type === 'blockquote') walk(token.tokens);
+            else if (token.type === 'html') parts.push([token, 0]);
+            else if (token.tokens) collect(token.tokens, ++stretches);
+        }
+    };
+    walk(tokens);
+    // From the end, so that every opening tag knows whether a closing one follows.
+    const after = new Map(), near = new Map();   // closing tags: those not yet matched in all that follows, and all of the stretch at hand
+    const add = (count, name) => count.set(name, (count.get(name) || 0) + 1);
+    const take = (count, name) => { const left = count.get(name) || 0; if (left) count.set(name, left - 1); return left > 0; };
+    const held = count => HOLDER_TAGS.some(holder => count.get(holder));
+    let stretch = 0;
+    for (let i = parts.length - 1; i >= 0; i--) {
+        const [token, at] = parts[i];
+        if (at !== stretch) near.clear();
+        stretch = at;
+        if (token.type === 'text') token.escaped = false;   // marked hands on as HTML what stands between <code>, <kbd> or <pre> and its end: it is text like any other
+        if (token.type !== 'html') continue;
+        const pieces = htmlPieces(token.text), text = [];   // text: where a piece is text, from the last such on
+        for (let j = pieces.length - 1; j >= 0; j--) {
+            const { cut, name, close, tag } = pieces[j], bare = name && !/^<[^\s/>]+[\s/]+[^\s/>]/.test(tag);   // bare: without attributes
+            let html = !cut;
+            if (html && close) {
+                add(after, name);
+                if (at) add(near, name);
+            } else if (html && VOID_TAGS.test(name)) {
+                html = !bare || BARE_TAGS.test(name) || (name === 'col' && held(at ? near : after));
+            } else if (html && name === 'rp') {   // what is in it is not shown: only where it belongs
+                html = take(after, name) || !!(at ? near : after).get('ruby');
+            } else if (html) {
+                html = take(after, name) || (OPEN_ENDED_TAGS.test(name) && (!at || !bare || held(near))) ||
+                    (tag.endsWith('/>') && !!(after.get('svg') || after.get('math'))) ||   // in a drawing or a formula, a tag can close itself
+                    (name === 'a' && /[\s/](?:id|name)\s*=/i.test(tag));   // an anchor to jump to holds nothing
+            }
+            if (!html) text.push(pieces[j].at);
+        }
+        if (!text.length) continue;
+        const kept = [];   // put together in one go: a large block of HTML may hold thousands of such tags
+        let end = token.text.length;
+        for (const from of text) {
+            kept.push('&lt;' + token.text.slice(from + 1, end));
+            end = from;
+        }
+        token.text = token.text.slice(0, end) + kept.reverse().join('');
+    }
+    return tokens;
+}
+
+// The HTML of a Markdown text, safe to put into the page. Scripts and event handlers are removed
+// (and could not run anyway, see the CSP). No styles either: with them a file could lay
+// something of its own over the whole view. Nor elements that keep their content to themselves
+// (a <video> shows what is in it only where it cannot play): what is in them stays.
+function markdownHtml(text) {
+    if (!markdownHtml.ready) {
+        markdownHtml.ready = true;
+        DOMPurify.addHook('afterSanitizeAttributes', node => {
+            if (node.nodeName === 'IMG' && node.hasAttribute('src')) node.setAttribute('src', resolveReference(node.getAttribute('src')));
+        });
+        marked.use({
+            hooks: { processAllTokens: markStrayTags },
+            tokenizer: { html: src => isEndlessHtml(src) ? undefined : false },   // undefined: not HTML; false: as marked sees it
+            renderer: { html: token => token.text.replace(TEXT_TAG, '&lt;') },
+        });
+    }
+    endlessHtml = 0;
+    return DOMPurify.sanitize(marked.parse(text, { gfm: true }), {
+        FORBID_TAGS: ['style', 'form', 'dialog', 'video', 'audio', 'canvas', 'object', 'datalist', 'meter', 'progress', 'option', 'optgroup'],
+        // What goes with its element when that is taken out: the sanitizer's own list (DOMPurify 3.5.0), without sound and video.
+        FORBID_CONTENTS: ['annotation-xml', 'colgroup', 'desc', 'foreignobject', 'head', 'iframe', 'math', 'mi', 'mn', 'mo', 'ms', 'mtext', 'noembed', 'noframes',
+            'noscript', 'plaintext', 'script', 'selectedcontent', 'style', 'svg', 'template', 'thead', 'title', 'xmp'],
+        FORBID_ATTR: ['style'], SANITIZE_NAMED_PROPS: true,
+    });
+}
+
+// Gives the headings of a Markdown text the anchors that #links go to, named as on GitHub.
+function markdownAnchors(article) {
+    const seen = new Map();
+    for (const heading of article.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+        let slug = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+        const n = (seen.get(slug) ?? -1) + 1;
+        seen.set(slug, n);
+        if (!heading.id) heading.id = 'user-content-' + slug + (n ? '-' + n : '');
+    }
+}
+
 async function showMarkdown() {
     const turn = renders;
     await Promise.all(['vendor/marked/marked.umd.js', 'vendor/dompurify/purify.min.js', 'vendor/ace/ext-static_highlight.js'].map(loadScript));
     if (turn !== renders) return;
-    if (!showMarkdown.hooked) {
-        showMarkdown.hooked = true;
-        DOMPurify.addHook('afterSanitizeAttributes', node => {
-            if (node.nodeName === 'IMG' && node.hasAttribute('src')) node.setAttribute('src', resolveReference(node.getAttribute('src')));
-        });
-    }
-    // Scripts and event handlers in the file are removed here (and could not run anyway, see the CSP).
-    // No styles either: with them a file could lay something of its own over the whole view.
-    const html = DOMPurify.sanitize(marked.parse(state.text, { gfm: true }), { FORBID_TAGS: ['style', 'form'], FORBID_ATTR: ['style'], SANITIZE_NAMED_PROPS: true });
     const article = $('article');
-    article.innerHTML = html;
-    const seen = {};
-    for (const heading of article.querySelectorAll('h1,h2,h3,h4,h5,h6')) {   // anchors for #links, as on GitHub
-        let slug = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
-        const n = seen[slug] = (seen[slug] ?? -1) + 1;
-        if (!heading.id) heading.id = 'user-content-' + slug + (n ? '-' + n : '');
-    }
+    article.innerHTML = markdownHtml(state.text);
+    markdownAnchors(article);
     highlightCodeBlocks(article);
     state.info = plural((state.text.match(/\n/g) || []).length + 1, 'line');
     show('preview');
@@ -399,20 +563,35 @@ async function showGrid(rows, sheet = false) {
         columns.push({ title: escapeHtml(title), field: 'c' + i, hozAlign: numeric ? 'right' : 'left', sorter: numeric ? 'number' : 'string', width: widthFor(Math.max(longest[i], title.length + 5)), ...(sheet ? { headerSort: false, headerHozAlign: 'center', hozAlign: 'left', formatter: sheetCell } : {}) });
     }
     state.info = `${plural(rows.length, 'row')} × ${plural(width, 'column')}`;
+    $('sheets').hidden = !(state.sheets && state.sheets.length > 1);   // the names of a spreadsheet's sheets
+    // The same file, shown anew (it changed), with the columns it had: only its rows are exchanged,
+    // which leaves the table as it is, scrolled and sorted. Else it is set up anew, sorted as it was.
+    const shape = JSON.stringify([sheet, columns.map(({ field, title, width }) => [field, title, width])]);
+    let sorted = [];
+    if (anew && table && state.pane === 'table') {
+        if (table.built && table.shape === shape && await table.replaceData(data).then(() => true, () => false)) {
+            if (turn === renders) tableHit = -1;
+            return;
+        }
+        if (turn !== renders) return;
+        try { sorted = table.getSorters().map(({ field, dir }) => ({ column: field, dir })).filter(({ column }) => columns.some(({ field }) => field === column)); } catch {}
+    }
     closeTable();
     $('table').classList.toggle('sheet', sheet);
-    $('sheets').hidden = !(state.sheets && state.sheets.length > 1);   // the names of a spreadsheet's sheets
     show('table');   // Tabulator measures its container, so that has to be visible first
-    table = new Tabulator($('grid'), {
+    const grid = table = new Tabulator($('grid'), {
         data, columns,
         height: '100%',
         layout: 'fitData',
         columnDefaults: { headerSortTristate: true },
         selectableRows: 1,
         placeholder: 'No rows',
+        initialSort: sorted,
     });
-    table.on('scrollVertical', () => reportPercent());
-    focusGrid(table, 'table');
+    grid.shape = shape;
+    grid.on('tableBuilt', () => { grid.built = true; });
+    grid.on('scrollVertical', () => reportPercent());
+    focusGrid(grid, 'table');
 }
 
 // --- images ------------------------------------------------------------------
@@ -490,20 +669,65 @@ async function showImage() {
         else if (state.ext === 'svg') details = ['vector'];
     }
     if (turn !== renders) return;
+    // The picture that is on screen, shown anew (it changed): it stays as it is being looked at.
+    const box = $('image');
+    const kept = state.image && state.image.path === state.path ? { scale: state.scale, zoom: state.zoom, left: box.scrollLeft, top: box.scrollTop } : null;
     show('image');
     setPicture(picture);
-    state.image = { width, height, transparent: hasTransparency(picture, width, height) };
+    state.image = { path: state.path, width, height, transparent: hasTransparency(picture, width, height) };
     state.info = [`${width} × ${height} px`, ...details].filter(Boolean).join(', ');
-    // How the last image was sized holds for this one too (also after Quick View was closed and
-    // opened again): the zoom chosen, or fitting, or filling the view.
+    // How pictures are sized is one setting for all of them (kept when Quick View is closed and
+    // opened again): the zoom chosen, or fitting, or filling the view. No picture has its own.
+    // Over it, pictures are zoomed as much as the last one was by hand (see imageView).
     state.zoom = Number(store.get('image.zoom')) || 1;
     state.scale = store.get('image.scale') || (store.get('image.fit') === '1' || hostFit ? 'fit' : 'zoom');
     state.scaleChosen = state.scale;
+    const hand = kept ? kept.scale === 'zoom' && kept.zoom : state.scaleChosen !== 'zoom' && imageView.zoom;
+    if (hand) Object.assign(state, { scale: 'zoom', zoom: hand });
     state.checker = store.get('image.checker') !== '0';
     state.smooth = SMOOTH_NAMES[store.get('image.smooth')] ? store.get('image.smooth') : 'auto';
     state.image.animated = !!info && info.frames > 1 && state.ext !== 'ico';
     layoutImage();
-    $('image').scrollTo(0, 0);
+    placeImage(kept);
+}
+
+// How a picture is looked at stays from one picture to the next, so that two pictures of the
+// same size can be compared by going back and forth between them: the place in the picture,
+// and the zoom. In Zoom the zoom is the setting itself. A fitted or filled picture that is
+// zoomed into by hand leaves the sizing chosen as it is: the pictures that follow are zoomed
+// as much, until that is given up (a click on the percentage, see homeImage; or choosing a
+// sizing). The place is the pixel in the middle of the view (and, for the very same view, how
+// far it was scrolled). None of this is written down, and all of it ends when the view is closed.
+const imageView = { zoom: 0, place: null };   // zoom: by hand, of pictures that are fitted or filled (0: they are); place: { zoom, width, height, left, top, x, y }
+
+// Where the view stands in the picture on screen: how far it is scrolled, and the pixel in its middle.
+function imagePlace() {
+    const box = $('image'), dpr = window.devicePixelRatio || 1;
+    return { zoom: state.zoom, width: box.clientWidth, height: box.clientHeight, left: box.scrollLeft, top: box.scrollTop,
+        x: (box.scrollLeft + box.clientWidth / 2) * dpr / state.zoom, y: (box.scrollTop + box.clientHeight / 2) * dpr / state.zoom };
+}
+
+// Notes how the picture on screen is being looked at (called before it goes, see show): its
+// zoom by hand, and its place if the view was moved since the picture was put there.
+function keepImageView() {
+    const box = $('image');
+    if (!state.image) return;
+    imageView.zoom = state.scaleChosen !== 'zoom' && state.scale === 'zoom' ? state.zoom : 0;
+    if (state.scale !== 'zoom') imageView.place = null;   // fitted or filled: all of it is in view
+    else if (box.scrollLeft !== state.image.left || box.scrollTop !== state.image.top) imageView.place = imagePlace();
+}
+
+// Puts the view where it belongs in a picture just laid out: where it was (`kept`, for the
+// same picture shown anew), or where the last picture was looked at, or at the top left.
+function placeImage(kept) {
+    const box = $('image'), dpr = window.devicePixelRatio || 1, place = state.scale === 'zoom' ? imageView.place : null;
+    $('im-sharp').hidden = true;   // (see sharpen: it still lies where the last picture was looked at, which a smaller picture may not reach)
+    if (kept) box.scrollTo(kept.left, kept.top);
+    else if (!place) box.scrollTo(0, 0);
+    else if (place.zoom === state.zoom && place.width === box.clientWidth && place.height === box.clientHeight) box.scrollTo(place.left, place.top);
+    else box.scrollTo(place.x * state.zoom / dpr - box.clientWidth / 2, place.y * state.zoom / dpr - box.clientHeight / 2);
+    Object.assign(state.image, { left: box.scrollLeft, top: box.scrollTop });
+    sharpen();
 }
 
 // Sizes the picture. 100 % is one image pixel per screen pixel, whatever the display scaling;
@@ -538,7 +762,8 @@ function zoomImage(step, x, y) {
     const fx = (x - before.left) / before.width, fy = (y - before.top) / before.height;
     state.scale = 'zoom';
     state.zoom = next;
-    // Zooming into a fitted or filled picture is for this picture: the next one is fitted or filled again.
+    // Zooming into a fitted or filled picture leaves the sizing chosen as it is (see imageView).
+    // In Zoom, the zoom is the setting of all pictures.
     if (state.scaleChosen === 'zoom') store.set('image.zoom', String(next));
     layoutImage();
     const after = picture.getBoundingClientRect();
@@ -550,12 +775,23 @@ function zoomImage(step, x, y) {
 function setScale(scale) {
     state.scale = state.scaleChosen = scale;
     store.set('image.scale', scale);
+    Object.assign(imageView, { zoom: 0, place: null });
     if (scale === 'zoom') {
         state.zoom = 1;
         store.set('image.zoom', '1');
     }
     layoutImage();
-    if (scale === 'zoom') $('image').scrollTo(0, 0);
+    if (state.image) placeImage();
+}
+
+// Back to the sizing chosen: in Zoom to 100 % (about the middle of the view); a fitted or filled
+// picture that was zoomed into by hand is fitted or filled again, and so are those that follow.
+function homeImage() {
+    if (state.scaleChosen === 'zoom') return zoomImage(0);
+    state.scale = state.scaleChosen;   // (nothing is chosen here, so nothing is written down as setScale does)
+    Object.assign(imageView, { zoom: 0, place: null });
+    layoutImage();
+    if (state.image) placeImage();
 }
 
 // How an enlarged picture is drawn: 'auto', 'nearest', 'bilinear' or 'bicubic'.
@@ -608,7 +844,14 @@ function setChecker(checker) {
     });
     for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => box.classList.remove('panning'));
     box.addEventListener('scroll', () => { reportPercent(); sharpen(); });
-    window.addEventListener('resize', () => state.pane === 'image' && layoutImage());
+    window.addEventListener('resize', () => {
+        if (state.pane !== 'image' || !state.image) return;
+        // Where the picture on screen shows the place that is carried on to the next (see
+        // imageView), that place is from now on as the view has become.
+        const place = imageView.place, carried = place && box.scrollLeft === place.left && box.scrollTop === place.top;
+        layoutImage();
+        if (carried && state.scale === 'zoom') imageView.place = imagePlace();
+    });
 }
 
 // --- folders -----------------------------------------------------------------
@@ -1046,6 +1289,9 @@ const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.30
 const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
+// The camera stays from one model to the next, as the place in a picture does (see imageView):
+// two versions of a model can be compared by going back and forth between them. Home, or
+// Recenter in the status bar, gives a model its own first view again; so does closing the view.
 let modelView = null;    // the view chosen by hand on the last model, for the next: { position, target, radius }
 let keepModelView = false;   // the next model gets the very view of this one (another model of the same file was chosen)
 // Which of the models of a block asset file, or of the maps of a map file, is shown: { path, index }
@@ -1488,6 +1734,7 @@ async function showModel() {
         compass.add(label);
     });
 
+    const played = anew && model ? { clip: model.clip, playing: model.playing } : null;   // the same model, shown anew: its animation goes on
     closeModel();
     show('model');
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -1630,15 +1877,6 @@ async function showModel() {
         skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view,
         gridStep: meter ? '1 m' : '1' + (convention.stated && convention.unit ? ' ' + convention.unit : ' unit'),   // from line to line of the grid
         home: () => { moved = false; modelView = null; fit(); fly.look.setFromQuaternion(camera.quaternion, 'YXZ'); moved = fly.on; },
-        // Looks from where a view() said.
-        setView: seen => {
-            controls.target.fromArray(seen.target);
-            camera.position.fromArray(seen.position);
-            controls.update();
-            moved = true;
-            if (fly.on) fly.look.setFromQuaternion(camera.quaternion, 'YXZ');
-            draw();
-        },
         setFly, flying: () => fly.on,
         // A key of the flying camera went down or up; false if it is none of them (or nobody flies).
         flyKey: (key, down, fast) => {
@@ -1657,7 +1895,8 @@ async function showModel() {
     state.showSkin = true;
     state.showGrid = (store.get('model.grid') || store.get('model.guides')) !== '0';
     state.showAxes = (store.get('model.axes') || store.get('model.guides')) !== '0';
-    if (clips.length) setModelClip(0);
+    if (clips.length) setModelClip(played && played.clip >= 0 && played.clip < clips.length ? played.clip : 0);
+    if (played && played.playing) setModelPlaying(true);
     setModelMode(store.get('model.mode') || 'textured', false);
     fit();
     const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
@@ -2213,8 +2452,10 @@ const FILE_BASES = {
     'adobe-photoshop': ['image', 'sign'], 'adobe-illustrator': ['image', 'sign'], figma: ['image', 'sign'], sketch: ['image', 'sign'],
     video: ['video'], audio: ['audio', '#e5484d'], 'audio-notes': ['audio', '#8e5bd6'], font: ['font'], pdf: ['pdf'],
     '3d': ['cube', 'mesh'], '3d-scene': ['cube', 'scene'], '3d-cad': ['cube', 'cad'], '3d-blocks': ['cube', 'blocks'], blender: ['own'],
+    empty: ['blank'],   // no kind of file carries it: an icon to give to files that are to stand back (see tools/make-file-icons.sh)
 };
 const usesSign = base => !!base && (base[0] === 'own' || base[1] === 'sign');   // whether drawing it takes the sign of the pack
+const BLANK_FADE = 0.5;   // how much is left of the faded blank sheet
 
 // Draws such a shape into the square of this side at (x, y); sign: the pack's sign, where the
 // shape takes one. The numbers are parts of the side.
@@ -2293,6 +2534,12 @@ function drawBase(context, x, y, side, [base, mark], sign) {
                 [[0.92, 0.505], [0.5, 0.725]], [[0.71, 0.39], [0.71, 0.84]]]) { context.moveTo(X(ax), Y(ay)); context.lineTo(X(bx), Y(by)); }
             context.stroke();
         }
+    } else if (base === 'blank') {   // the sheet of a text file with nothing on it, faded as a whole
+        const sheet = Object.assign(document.createElement('canvas'), { width: side, height: side });
+        drawSheet(sheet.getContext('2d'), 0, 0, side);
+        context.globalAlpha = BLANK_FADE;
+        context.drawImage(sheet, x, y);
+        context.globalAlpha = 1;
     } else if (base === 'pdf') {   // a page in the colour of its kind; large enough, it says so
         box(0.15, 0.05, 0.85, 0.95, 0.08, '#e03b3b');
         if (side >= 32) {
@@ -2523,7 +2770,7 @@ async function showOffice() {
     if (result.fallback) post('log:' + state.name + ': shown by the built-in reader, the library failed: ' + result.fallback);
     if (result.sheets) {
         state.sheets = result.sheets;
-        state.sheet = 0;
+        state.sheet = anew && state.sheet < result.sheets.length ? state.sheet : 0;   // the same file, shown anew: on the sheet it was on
         return showSheet();
     }
     closeOffice();
@@ -2750,6 +2997,7 @@ function formatJson(src) {
 // --- loading and rendering ---------------------------------------------------
 
 function show(pane) {
+    if (state.pane === 'image') keepImageView();   // while the picture is still there to be asked
     state.pane = pane;
     for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material', 'message']) $(id).hidden = id !== pane;
     if (pane !== 'material') closeMaterial();
@@ -2846,6 +3094,9 @@ async function render() {
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         if (turn !== renders) return;
         post('log:' + state.name + ': ' + (e && e.stack || e));
+        // A file that changed and cannot be shown as what it is now is perhaps still being written:
+        // what is on screen of it stays, until it changes again (see watchFile, and load).
+        if (anew && state.pane !== 'message') return 'kept';
         const text = hasRawView() || !(state.kind in FORMATTED || ['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive', 'binary'].includes(state.kind));
         await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
@@ -2854,42 +3105,42 @@ async function render() {
     if (turn === renders) { updateStatus(); reportPercent(); }
 }
 
-// --- where one was in a file ---------------------------------------------------
-// A file one comes back to (after looking at another, or because it changed and is shown anew)
-// is shown as it was left: scrolled as far, zoomed as much, a model seen from the same place.
-// Kept while this view lives: closing Quick View or Lister forgets it (see clear()).
-const places = new Map();   // path -> { pane, raw, top, left, ... }
+// --- a file that changes while it is shown -------------------------------------
+// Total Commander asks for a file when the cursor comes to it, and not again when the file
+// changes while it is shown: one that is still being written would stay on screen as it was at
+// that first look (the beginning of a long text, say). So the plugin watches the file for the
+// page (/watch/ answers once the file is no longer as it was handed over), and the page then
+// has it handed over again and shows it anew: where it was scrolled to, as it is the same file.
+//
+// Nothing else is kept of a file: another one begins at its beginning, however it was left the
+// last time. What does stay from file to file is shared by all of them: how pictures are sized
+// and how they are looked at (see imageView), and the camera on a model (see closeModel); these
+// two end when the view is closed (see clear).
+let anew = false;   // the file being shown is the one that was on screen
+let shownPath = '';   // the file that is on screen (state.path is already the next one's while that is being read)
+let stale = null;   // what the file on screen has become meanwhile, where it was not shown anew (an HTML page): { size, modified, bytes, binary }
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // What scrolls in the pane on screen, if it is an element (the editor scrolls by itself).
 const placeBox = () => state.pane === 'table' ? $('grid').querySelector('.tabulator-tableholder') :
     state.pane === 'folder' ? $('fd-grid').querySelector('.tabulator-tableholder') :
     state.pane === 'archive' ? $('ar-grid').querySelector('.tabulator-tableholder') :
-    ['preview', 'image', 'office', 'font', 'program', 'binary', 'material'].includes(state.pane) ? $(state.pane) : null;
+    ['preview', 'office', 'font', 'program', 'binary', 'material'].includes(state.pane) ? $(state.pane) : null;
 
-function keepPlace() {
-    if (!state.path || !state.loadedId || state.pane === 'message') return;
-    const place = { pane: state.pane, raw: state.raw }, box = placeBox();
-    if (state.pane === 'editor') Object.assign(place, { top: editor.session.getScrollTop(), left: editor.session.getScrollLeft() });
-    else if (state.pane === 'model') place.view = model ? model.view(true) : null;
-    else if (box) Object.assign(place, { top: box.scrollTop, left: box.scrollLeft });
-    if (state.pane === 'image') Object.assign(place, { zoom: state.zoom, scale: state.scale, chosen: state.scaleChosen });
-    places.delete(state.path);   // the last one looked at is the last one forgotten
-    places.set(state.path, place);
-    if (places.size > 300) places.delete(places.keys().next().value);
+// How far the file on screen is scrolled (a picture and a model see to themselves).
+function scrollPlace() {
+    const box = placeBox();
+    return state.pane === 'editor' ? { pane: 'editor', raw: state.raw, top: editor.session.getScrollTop(), left: editor.session.getScrollLeft() } :
+        box ? { pane: state.pane, raw: state.raw, top: box.scrollTop, left: box.scrollLeft } : null;
 }
 
-function restorePlace() {
-    const place = places.get(state.path), id = state.id;
-    if (!place || place.pane !== state.pane || place.raw !== state.raw) return;
+// Scrolls a file that was shown anew to where it was, if it is still shown in the same way.
+function restoreScroll(place) {
+    const id = state.id;
+    if (place.pane !== state.pane || place.raw !== state.raw) return;
     if (place.pane === 'editor') {
         editor.session.setScrollTop(place.top);
         editor.session.setScrollLeft(place.left);
-    } else if (place.pane === 'model') {
-        if (model && place.view) model.setView(place.view);
     } else {
-        if (place.pane === 'image' && state.image) {
-            Object.assign(state, { zoom: place.zoom, scale: place.scale, scaleChosen: place.chosen });
-            layoutImage();
-        }
         // What is shown may still be growing (pictures arriving, a table being built): the place is
         // set again a few times, as long as nobody has scrolled in between.
         let last = -1;
@@ -2901,12 +3152,58 @@ function restorePlace() {
         };
         put();
         for (const delay of [60, 250, 800]) setTimeout(put, delay);
+        // A table sets itself up a moment after it is made: put back as soon as it is there.
+        const grid = state.pane === 'table' ? table : state.pane === 'archive' ? archiveTable : null;
+        if (grid && !grid.built) grid.on('tableBuilt', put);
     }
     reportPercent();
 }
 
+// Has the plugin watch the file that was just shown, from what it was like when it was handed
+// over (`stat`: its size, and when it was last written), and has it handed over again once it
+// has changed and can be shown as what it is then. took: how long showing it took.
+async function watchFile(id, stat, took) {
+    // Not what cannot be put back where it was: a sound or video that is playing, the page of a
+    // PDF. And a folder is not one file.
+    if (!stat || ['folder', 'audio', 'video', 'still', 'pdf'].includes(state.kind)) return;
+    const local = fileUrl(state.path).slice('/file/'.length), shown = performance.now();
+    while (id === state.id) {
+        const now = await fetch(`/watch/${local}?size=${stat.size}&modified=${stat.modified}&id=${id}`).then(response => response.ok ? response.json() : null).catch(() => null);
+        if (id !== state.id) return;
+        if (!now) {   // the watch was cut short: begin again
+            await sleep(2000);
+            continue;
+        }
+        stat = now;   // what the file is like from here on
+        if (now.declined) {   // nothing that is shown any more (it has grown too large, say): what is on screen stays
+            stale = null;
+            continue;
+        }
+        if (state.pane === 'document') {   // an HTML page would start at its top again: it is left, until it is looked at as text (see setRaw)
+            stale = now;
+            continue;
+        }
+        // A file that is written all the time is shown anew once a second at the most, and not
+        // more often than every ten times what showing it takes: a large one would be read without end.
+        await sleep(shown + Math.max(1000, took * 10) - performance.now());
+        if (id === state.id) showAnew(now);
+        return;   // the plugin hands the file over again, and with that the next watch begins
+    }
+}
+
+// Has the plugin hand over the file on screen once more, as what the watch on it found it to
+// be now: { size, modified, bytes, binary }.
+function showAnew(now) {
+    post('changed:' + [state.id, now.size, now.modified, now.bytes, now.binary ? 1 : 0].join(','));
+}
+
 async function load(msg) {
-    keepPlace();   // of the file shown until now
+    // The file that is on screen, handed over once more: it stays where it is scrolled to.
+    anew = msg.path === shownPath && !!state.loadedId;
+    const place = anew ? scrollPlace() : null;
+    // What is known of the file as it is on screen: for when it cannot be shown anew, and stays (see render).
+    const before = anew ? { sheets: state.sheets, text: state.text, textId: state.textId, encoding: state.encoding, eol: state.eol, size: state.size } : null;
+    stale = null;
     const id = state.id = msg.id;
     renders++;
     if (stepWorker) stepWorker.terminate();   // a model still being read is not waited for
@@ -2925,19 +3222,30 @@ async function load(msg) {
     hostWrap = msg.wrap;
     hostFit = msg.fit;
     state.wrap = (store.get('wrap') ?? (msg.wrap ? '1' : '0')) === '1';
-    await render();
+    const kept = await render() === 'kept';
     if (id !== state.id) return;
+    if (kept) {
+        Object.assign(state, before);
+        updateStatus();
+    }
     state.loadedId = id;
-    restorePlace();
+    shownPath = state.path;
+    anew = false;
+    if (place && !kept) restoreScroll(place);
+    watchFile(id, msg.stat, performance.now() - t0);
     post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms`);
 }
 
 function clear() {
-    places.clear();   // the view was closed: the next file starts afresh
     state.id = state.loadedId = 0;
     renders++;
-    state.text = state.path = '';
+    state.text = state.path = shownPath = '';
+    stale = null;
     showMessage('');
+    // How the last picture and the last model were looked at ends with the view: the next one
+    // begins afresh. (After the picture and the model are gone: they note it as they go.)
+    Object.assign(imageView, { zoom: 0, place: null });
+    modelView = null;
     const old = editor.session;
     editor.setSession(ace.createEditSession('', 'ace/mode/text'));
     old.destroy();
@@ -3014,7 +3322,8 @@ function setRaw(raw) {
     if (!hasRawView() || raw === state.raw || !state.loadedId) return;
     state.raw = raw;
     store.set('raw.' + state.kind, raw ? '1' : '0');
-    render();
+    if (stale) showAnew(stale);   // the file has changed since it was handed over (see watchFile): as it is now
+    else render();
 }
 
 function setWrap(wrap) {
@@ -3103,7 +3412,7 @@ $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
 }));
 $('st-play').addEventListener('click', () => setModelPlaying(!model.playing));
 $('st-clip').addEventListener('click', e => openMenu(e.currentTarget, () => model ? model.clips.map((clip, index) => ({ label: clip.name || `Animation ${index + 1}`, on: index === model.clip, pick: () => setModelClip(index) })) : []));
-$('st-zoom').addEventListener('click', () => zoomImage(0));
+$('st-zoom').addEventListener('click', homeImage);
 
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
@@ -3208,7 +3517,7 @@ window.addEventListener('keydown', e => {
     const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
     if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
     if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();
-    if (e.ctrlKey && key === '0') return (image ? zoomImage(0) : zoom(0)), done();
+    if (e.ctrlKey && key === '0') return (image ? homeImage() : zoom(0)), done();
     if (e.ctrlKey && key === 'r') return setRaw(!state.raw), done();
     if (e.ctrlKey && key === 'f' && state.pane === 'binary') return ($('st-find').hidden = false), $('st-find').select(), done();
     if (OWN_KEYS.has(e.key) || (e.ctrlKey && OWN_CTRL_KEYS.has(key))) return;   // also Ctrl+Home, Ctrl+End
@@ -3261,7 +3570,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, markdownHtml, markdownAnchors, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

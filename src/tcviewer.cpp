@@ -203,6 +203,14 @@ void Log(const wchar_t* fmt, ...) {
     }
 }
 
+// What a watch on a file goes by (see WatchFile): its size and when it was last written.
+struct Stamp {
+    ULONGLONG size = 0;
+    long long modified = 0;
+    bool known = false;   // false: it could not be asked (the file is not there), or is not to be watched
+    bool operator==(const Stamp&) const = default;
+};
+
 // One WebView2 (controller + page). It outlives the plugin window it is shown in:
 // when that window closes the view is parked and reused for the next file, which
 // avoids restarting the browser process every time.
@@ -219,6 +227,7 @@ struct View {
     std::wstring file;
     bool binary = false;       // `file` is of no kind the plugin knows: shown as what it is, bytes
     ULONGLONG size = 0;        // of `file`, in bytes
+    Stamp stamp;               // what the page is told `file` is like: it has the file watched from then on
     int flags = 0;
     int loadId = 0;
     std::wstring error;        // why there is no WebView2; painted by the host window
@@ -226,6 +235,8 @@ struct View {
     std::shared_ptr<std::atomic<long>> epoch = std::make_shared<std::atomic<long>>(0);
     // The number of the latest search in the file's bytes: an older one still running gives up.
     std::shared_ptr<std::atomic<long>> search = std::make_shared<std::atomic<long>>(0);
+    // The number of the latest watch on the file: an older one that is still waiting gives up.
+    std::shared_ptr<std::atomic<long>> watch = std::make_shared<std::atomic<long>>(0);
 
     ~View() {
         if (ctrl) ctrl->Close();
@@ -249,8 +260,10 @@ void SendLoad(View& v) {
         PostJson(v, L"{\"type\":\"error\",\"text\":\"The viewer crashed while showing this file.\"}");
         return;
     }
-    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"size\":%llu,\"binary\":%ls,\"wrap\":%ls,\"fit\":%ls,\"path\":", v.loadId, v.size,
-                       v.binary ? L"true" : L"false", (v.flags & lcp_wraptext) ? L"true" : L"false", (v.flags & lcp_fittowindow) ? L"true" : L"false") +
+    const std::wstring stat = v.stamp.known ? Format(L"{\"size\":%llu,\"modified\":%lld}", v.stamp.size, v.stamp.modified) : L"null";
+    PostJson(v, Format(L"{\"type\":\"load\",\"id\":%d,\"size\":%llu,\"stat\":%ls,\"binary\":%ls,\"wrap\":%ls,\"fit\":%ls,\"path\":", v.loadId, v.size,
+                       stat.c_str(), v.binary ? L"true" : L"false", (v.flags & lcp_wraptext) ? L"true" : L"false",
+                       (v.flags & lcp_fittowindow) ? L"true" : L"false") +
                     Json(v.file) + L"}");
 }
 
@@ -325,6 +338,7 @@ std::wstring PercentDecode(const std::wstring& s) {
 //   archive/<path> what is in an archive, as JSON
 //   head/<path>    the first 16 KB of a file
 //   stat/<path>    size, dates and attributes of a file, as JSON
+//   watch/<path>?size=<bytes>&modified=<ms>   answered once the file is no longer like that: what it is like then, as JSON
 //   range/<path>?o=<offset>&n=<count>   a part of a file (at most 1 MB)
 //   find/<path>?o=<offset>&b=<bytes in hex>[&i=1][&back=1][&end=<offset>]   where those bytes are next, as JSON
 // with <path> being C:/dir/name or UNC/server/share/dir/name. An empty path: not one of ours.
@@ -350,7 +364,7 @@ Target ParseUrl(const std::wstring& url) {
     if (route == L"app") return {route, g_dir + L"app\\" + p};
     if (route != L"file" && route != L"info" && route != L"png" && route != L"list" && route != L"totals" && route != L"media" &&
         route != L"thumb" && route != L"icon" && route != L"pe" && route != L"archive" && route != L"head" && route != L"stat" &&
-        route != L"range" && route != L"find")
+        route != L"range" && route != L"find" && route != L"watch")
         return {};
     if (p.compare(0, 4, L"UNC\\") == 0) {   // a share on a server; not the device namespaces (server "." or "?")
         if (p.size() < 6 || p[4] == L'\\' || (p[4] == L'.' && p[5] == L'\\')) return {};
@@ -946,6 +960,89 @@ std::string FindBytes(const std::wstring& path, const std::wstring& query, const
     return Utf8(Format(L"{\"offset\":%lld}", found));
 }
 
+// --- a file that changes while it is shown ---------------------------------------
+
+bool Acceptable(const wchar_t* path, ULONGLONG* fileSize, bool* binary, Stamp* stamp);
+
+// What a file is like now (see Stamp). Asked without opening the file: a handle on it, even one
+// that is opened for nothing but this, keeps other programs from replacing the file by a new
+// one for as long as it is open.
+Stamp FileStamp(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(Openable(path).c_str(), GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
+    return {(ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow, UnixMs(info.ftLastWriteTime), true};
+}
+
+// Whether a file is the plugin's own log. That one is not watched: showing it adds to it, which
+// would have it shown again, and so on.
+bool IsLogFile(const std::wstring& path) {
+    std::wstring log;
+    {
+        std::lock_guard<std::mutex> guard(g_logLock);
+        log = G().cfg.logFile;
+    }
+    if (log.empty()) Environment(L"TCVIEWER_LOG", log);
+    wchar_t one[1024], other[1024];
+    const DWORD first = log.empty() ? 0 : GetFullPathNameW(log.c_str(), ARRAYSIZE(one), one, nullptr);
+    const DWORD second = GetFullPathNameW(path.c_str(), ARRAYSIZE(other), other, nullptr);
+    return first > 0 && first < ARRAYSIZE(one) && second > 0 && second < ARRAYSIZE(other) && !_wcsicmp(one, other);
+}
+
+// Total Commander asks for a file when the cursor comes to it, and not again when the file
+// changes while it is shown: one that is still being written would stay on screen as it was at
+// that first look (the beginning of a long text, say). So the page has the file watched.
+//
+// Waits until a file is no longer as the page was told (?size=<bytes>&modified=<ms>) and has
+// been left alone for a moment (whoever writes it may not be done), and says what it is like
+// then: {"size":n,"modified":ms}, with "bytes" and "binary" (how it is to be shown now: see
+// Acceptable, which is asked here and not on Total Commander's thread), or "declined" if it is
+// nothing the plugin shows any more. Gives up ("") when the view moves on or asks for another
+// watch (`latest` is no longer `number`).
+//
+// The file is looked at now and then, which costs next to nothing: four times a second while
+// it is new on screen (a file that is being written is often looked at just then), every
+// second after that, every three once nothing has happened for five minutes. Nothing is held
+// open in between, neither the file nor its folder (as waiting for the folder to report
+// changes would): a watch must never be in the way of whoever deletes, renames or replaces them.
+std::string WatchFile(const std::wstring& path, const std::wstring& query, const std::atomic<long>& epoch, long mine,
+                      const std::atomic<long>& latest, long number) {
+    const Stamp seen{_wcstoui64(QueryValue(query, L"size").c_str(), nullptr, 10), _wcstoi64(QueryValue(query, L"modified").c_str(), nullptr, 10), true};
+    const ULONGLONG begun = GetTickCount64();
+    auto wanted = [&] { return epoch.load() == mine && latest.load() == number; };
+    for (int step = 0; wanted(); step++) {
+        const ULONGLONG since = GetTickCount64() - begun;
+        Stamp now;
+        if (step % (since < 10000 ? 1 : since < 300000 ? 4 : 12) == 0 && (now = FileStamp(path)).known && !(now == seen)) {
+            // Changed. Wait until it has stayed the same for 300 ms, for two seconds at most.
+            for (const ULONGLONG until = GetTickCount64() + 2000; GetTickCount64() < until && wanted();) {
+                Sleep(300);
+                const Stamp next = FileStamp(path);
+                if (next.known && next == now) break;
+                if (next.known) now = next;
+            }
+            if (!wanted()) break;
+            // A file that cannot be read at the moment (whoever writes it keeps it to itself) is
+            // looked at again. One that can is either something to show, or it is not (any more):
+            // then the page is told so, and goes on watching from what the file is like now.
+            const HANDLE file = CreateFileW(Openable(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                            OPEN_EXISTING, 0, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+                ULONGLONG bytes = 0;
+                bool binary = false;
+                Stamp taken;
+                const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);   // Acceptable may ask one of Windows' image codecs
+                const bool shown = Acceptable(Openable(path).c_str(), &bytes, &binary, &taken) && taken.known;
+                if (SUCCEEDED(com)) CoUninitialize();
+                return Utf8(shown ? Format(L"{\"size\":%llu,\"modified\":%lld,\"bytes\":%llu,\"binary\":%ls}", taken.size, taken.modified, bytes, binary ? L"true" : L"false")
+                                  : Format(L"{\"size\":%llu,\"modified\":%lld,\"declined\":true}", now.size, now.modified));
+            }
+        }
+        Sleep(250);   // in steps, to notice the view moving on
+    }
+    return "";
+}
+
 // --- answering requests ----------------------------------------------------------
 
 void Respond(ICoreWebView2Environment* env, ICoreWebView2WebResourceRequestedEventArgs* args, IStream* body, const wchar_t* type) {
@@ -963,7 +1060,7 @@ struct Job {
     Target target;
     std::shared_ptr<std::atomic<long>> epoch;   // of the view that asked, and its value then
     long mine;
-    std::shared_ptr<std::atomic<long>> search;  // of the view, and (searchId) the number of this search
+    std::shared_ptr<std::atomic<long>> search;  // of the view, and (searchId) the number of this search; for a watch, the same of the view's watches
     long searchId = 0;
     std::string body;                           // the answer; empty: not found
     ComPtr<ICoreWebView2Environment> env;
@@ -973,7 +1070,9 @@ struct Job {
 
 DWORD WINAPI JobThread(void* param) {
     Job* job = (Job*)param;
-    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, nullptr);   // a drive without its disk is nothing to ask the user about
+    const bool watch = job->target.route == L"watch";   // it waits, for hours perhaps, and asks for COM itself when it comes to that
+    HRESULT com = watch ? E_FAIL : CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (job->target.route == L"png") {
         // One conversion at a time, and none for a file the view has left meanwhile (holding the
         // down key over a folder of large pictures would otherwise start them all at once).
@@ -997,6 +1096,8 @@ DWORD WINAPI JobThread(void* param) {
     }
     else if (job->target.route == L"media")
         job->body = MediaInfo(job->target.path);
+    else if (job->target.route == L"watch")
+        job->body = WatchFile(job->target.path, job->target.query, *job->epoch, job->mine, *job->search, job->searchId);
     else if (job->target.route == L"list")
         job->body = ListFolder(job->target.path);
     else
@@ -1053,10 +1154,23 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direc
             if (!json.empty()) listing.Attach(SHCreateMemStream((const BYTE*)json.data(), (UINT)json.size()));
             return Respond(v.env.Get(), args, listing.Get(), L"application/json");
         }
+        if (target.route == L"watch") {
+            // Only the page's own script asks for a watch (with fetch, which WebView2 counts among
+            // the requests of scripts, and with the number of what it shows): not a picture that a
+            // file names, which could ask for any number of them.
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+            if (FAILED(args->get_ResourceContext(&context)) ||
+                (context != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST && context != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH) ||
+                _wtoi(QueryValue(target.query, L"id").c_str()) != v.loadId)
+                return Respond(v.env.Get(), args, nullptr, L"");
+        }
         Job* job = new Job{target, v.epoch, v.epoch->load(), v.search, 0, {}, v.env, args, nullptr};
         if (target.route == L"find") {
             job->searchId = wcstol(QueryValue(target.query, L"s").c_str(), nullptr, 10);
             v.search->store(job->searchId);
+        } else if (target.route == L"watch") {   // one watch per view: the latest
+            job->search = v.watch;
+            job->searchId = ++*v.watch;
         }
         HANDLE thread = SUCCEEDED(args->GetDeferral(&job->deferral)) ? CreateThread(nullptr, 0, JobThread, job, 0, nullptr) : nullptr;
         if (thread)
@@ -1152,6 +1266,7 @@ void SetBackground(View& v) {
 }
 
 bool IsOtherVideo(const wchar_t* path);
+void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool binary, const Stamp& stamp);
 
 void OnMessage(const ViewPtr& v, const std::wstring& msg) {
     size_t colon = msg.find(L':');
@@ -1184,6 +1299,20 @@ void OnMessage(const ViewPtr& v, const std::wstring& msg) {
     } else if (cmd == L"launch") {
         // The button under a video that is not played here: open that file in its own program.
         if (IsOtherVideo(v->file.c_str())) ShellExecuteW(nullptr, L"open", v->file.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (cmd == L"changed") {
+        // The file on screen is no longer what the page was given, and is something to show as
+        // it is now (the watch has looked: see WatchFile; nothing is read from the disk here).
+        // Total Commander does not ask again for a file that changed, so it is shown anew from
+        // here, as if it had asked. The page says which showing this is about, and what the
+        // watch said: the file's size and when it was last written, the size to show, and
+        // whether it is binary.
+        int id = 0, binary = 0;
+        unsigned long long size = 0, bytes = 0;
+        long long modified = 0;
+        const std::wstring path = Openable(v->file);   // a copy: ShowFile sets v->file
+        if (swscanf(arg.c_str(), L"%d,%llu,%lld,%llu,%d", &id, &size, &modified, &bytes, &binary) == 5 && id == v->loadId && v->host &&
+            !path.empty() && path.back() != L'\\')
+            ShowFile(*v, path.c_str(), bytes, v->flags, binary != 0, Stamp{size, modified, true});
     } else if (cmd == L"bg") {
         unsigned rgb = wcstoul(arg.c_str(), nullptr, 16);
         G().bg = RGB(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF);
@@ -1195,6 +1324,7 @@ void OnMessage(const ViewPtr& v, const std::wstring& msg) {
 
 void OnProcessFailed(const ViewPtr& v, COREWEBVIEW2_PROCESS_FAILED_KIND kind) {
     Log(L"process failed, kind %d", (int)kind);
+    ++*v->epoch;   // what is still at work for the page that is gone (a watch on its file, say) gives up
     if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
         // Bring the page back, but do not feed it the same file again.
         v->ready = false;
@@ -1558,13 +1688,16 @@ std::wstring RequestedPath(const wchar_t* file) {
 // Everything else is left to Total Commander's own viewer. Also gives the file's size.
 // `binary` is set for a file that is not text and of no kind the plugin knows: such a file is
 // shown as what can be said about it and the bytes it starts with.
-bool Acceptable(const wchar_t* path, ULONGLONG* fileSize, bool* binary) {
+bool Acceptable(const wchar_t* path, ULONGLONG* fileSize, bool* binary, Stamp* stamp) {
     *binary = false;
+    *stamp = {};
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    DWORD attributes = GetFileAttributesW(path);
+    WIN32_FILE_ATTRIBUTE_DATA info = {};   // the attributes, and with them what a watch on the file goes by
+    const DWORD attributes = GetFileAttributesExW(path, GetFileExInfoStandard, &info) ? info.dwFileAttributes : INVALID_FILE_ATTRIBUTES;
     if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return true;   // a folder: its contents are shown
     if (h == INVALID_HANDLE_VALUE) return false;
+    if (attributes != INVALID_FILE_ATTRIBUTES) *stamp = {(ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow, UnixMs(info.ftLastWriteTime), true};
     LARGE_INTEGER size = {};
     BYTE head[8192];
     DWORD n = 0;
@@ -1641,12 +1774,13 @@ bool MapDrive(View& v, wchar_t letter) {
     return true;
 }
 
-void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool binary) {
+void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool binary, const Stamp& stamp) {
     v.binary = binary;
     v.file = PlainPath(file);
     if (PathIsDirectoryW(file) && v.file.back() != L'\\') v.file += L'\\';   // the page tells a folder by this
     ++*v.epoch;
     v.size = size;
+    v.stamp = IsLogFile(v.file) ? Stamp{} : stamp;
     v.flags = flags;
     G().lastFlags = flags;
     v.loadId = ++G().loadSeq;
@@ -2104,7 +2238,8 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     if (G().failedAt && GetTickCount64() - G().failedAt < 30000) return nullptr;
     std::wstring path = RequestedPath(file);
     bool binary = false;
-    if (!Acceptable(path.c_str(), &size, &binary)) {
+    Stamp stamp;
+    if (!Acceptable(path.c_str(), &size, &binary, &stamp)) {
         Log(L"declined %ls", file);
         return nullptr;
     }
@@ -2123,7 +2258,7 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     if (!v) v = std::make_shared<View>();
     G().hosts[hwnd] = v;
     Attach(v, hwnd);
-    ShowFile(*v, path.c_str(), size, flags, binary);
+    ShowFile(*v, path.c_str(), size, flags, binary, stamp);
     if (!reused) CreateWebView(v);
     SetTimer(G().park, kWarmTimer, 1000, nullptr);   // have another view ready for the next window
     return hwnd;
@@ -2139,11 +2274,12 @@ EXPORT int __stdcall ListLoadNextW(HWND, HWND listWin, WCHAR* file, int flags) {
     if (!v || !v->error.empty()) return LISTPLUGIN_ERROR;   // without a WebView2 there is nothing to show the next file in
     std::wstring path = RequestedPath(file);
     bool binary = false;
-    if (!Acceptable(path.c_str(), &size, &binary)) {
+    Stamp stamp;
+    if (!Acceptable(path.c_str(), &size, &binary, &stamp)) {
         Log(L"declined %ls", file);
         return LISTPLUGIN_ERROR;
     }
-    ShowFile(*v, path.c_str(), size, flags, binary);
+    ShowFile(*v, path.c_str(), size, flags, binary, stamp);
     return LISTPLUGIN_OK;
 }
 

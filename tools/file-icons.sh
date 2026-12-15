@@ -18,6 +18,10 @@
 # its kind too (one line, FilterN.icon=...; nothing else of it is touched, and "remove" takes
 # only that line out again): the first entry that fits a file is the one Total Commander uses.
 #
+# icons/empty.ico, a blank sheet that is faded, stands for no kind: it is there for entries of
+# your own (FilterN=*.bak and FilterN.icon=<plugin folder>\icons\empty.ico, say, for files
+# that are to stand back). Such an entry is yours: neither "install" nor "remove" touches it.
+#
 # The script is in the plugin's folder (next to tcviewer.wlx64) and, in the source tree, in tools/.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -68,7 +72,7 @@ without() {
         NR == FNR {
             if ($0 !~ /^Filter[0-9]+[=._]/) next
             low = tolower($0)
-            if (low ~ /^filter[0-9]+\.icon=.*\\icons\\[a-z0-9_-]+\.ico$/ && low ~ /tcviewer|tcplugin/) ours[entry($0)] = 1
+            if (low ~ /^filter[0-9]+\.icon=.*\\icons\\[a-z0-9_-]+\.ico$/ && low ~ /tcviewer|tcplugin/ && low !~ /\\empty\.ico$/) ours[entry($0)] = 1
             else if ($0 !~ /^Filter[0-9]+=/) more[entry($0)] = 1   # an action, say
             next
         }
@@ -115,6 +119,6 @@ remove)
     echo "removed $(( $(icons_in "$ini.before-file-icons") - $(icons_in "$ini") )) icons from $ini (the ini as it was: $ini.before-file-icons)"
     ;;
 *)
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
     ;;
 esac

@@ -25,6 +25,6 @@ for a in "$@"; do
     a="${a//@S/$R\\test\\samples}"
     args+=("${a//@B/$R\\build}")
 done
-timeout 180 build/harness.exe "$R\\dist\\TCViewer\\tcviewer.wlx64" "${args[@]}" 2>&1 | grep -v "Failed to unregister class"
+timeout 180 build/harness.exe "$R\\dist\\TCViewer\\tcviewer.wlx64" "${args[@]}" 2>&1 | grep --line-buffered -v "Failed to unregister class"   # line by line: a test may wait for a line
 echo "--- plugin log ---"
 cat build/tcviewer.log 2>/dev/null

@@ -68,14 +68,34 @@ from the plugin, put a condition into the detect string, for example
 `MULTIMEDIA & !(EXT="AVI" | EXT="ZIP")`; to leave folders to Total Commander,
 `MULTIMEDIA & EXT!=""` (which also leaves out files without an extension).
 
+### Markdown
+
+The preview follows GitHub's Markdown (tables, task lists, fenced code with highlighting,
+anchors for the headings) and takes the HTML written into a file, without scripts and styles.
+A file is shown whole, whatever its length (up to `MaxFileSizeMB`). Nothing in it can make
+what follows disappear: a tag that is opened and never closed (`<title>` or `Array<S>` in a
+sentence, a `<details>` by itself) is shown as the text it is, and so are the tags of elements
+whose content a browser does not read as HTML (`<script>`, `<style>`, `<iframe>`, ...; GitHub
+does the same) and a comment that never ends. HTML that is closed works as on GitHub:
+`<details>`, `<div align="center">`, `<kbd>`, `<img width=...>`, `<br>`.
+
 ### Images
 
 Images are shown in the top left corner at 100 %: one image pixel per screen pixel, whatever
 the display scaling. A picture larger than the view can be dragged or scrolled. The status bar
 has a list for how the picture is sized: **Zoom** (100 %, or as zoomed by hand), **Fit** (a
 larger picture is shrunk to the view; Lister's own "fit to window" option switches it too) and
-**Fill** (as large as the view allows, also a smaller picture). What is chosen holds for the
-pictures looked at next, until it is changed (a click on the percentage goes back to 100 %). A fitted or filled picture can still be zoomed to look at a detail; the next picture is fitted or filled again, while in Zoom the zoom chosen by hand stays.
+**Fill** (as large as the view allows, also a smaller picture). What is chosen is one setting
+for all pictures, until it is changed: no picture keeps a sizing of its own.
+
+How a picture is looked at stays for the next one: the zoom chosen by hand and the place in
+the picture, so that two pictures of the same size can be compared by going back and forth
+between them. In **Zoom**, that zoom is the setting itself. A fitted or filled picture can be
+zoomed to look at a detail as well: the pictures that follow are then zoomed as much, in the
+same place, while the sizing chosen stays what it is. A click on the percentage (or Ctrl+0)
+gives that up: it goes back to fitting or filling, as it goes back to 100 % in Zoom. So does
+closing Quick View or Lister.
+
 A second list says how an enlarged picture is drawn: **Auto** (smooth, and as single pixels
 from 200 %), **Nearest** (every pixel a square), **Bilinear** or **Bicubic**.
 Transparent areas get a
@@ -152,8 +172,9 @@ the axes off, each by itself, and gives the grid step). Materials
 and textures are those the file names. An OBJ file finds its material libraries and their textures as they are named: relative to the file that names them, with `/` or `\`, with `..`, or as a whole path; one that is not there (a path from another machine, say) is looked for by its bare name next to the library and the model. Drag turns the model, the right
 mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
 view (so does **Recenter** in the camera list). A view chosen by hand stays for the models
-looked at next, until Home is pressed; choosing another model of a block file never moves
-the camera.
+looked at next, until Home is pressed or the view is closed: two versions of a model can be
+compared by going back and forth between them. No model keeps a view of its own. Choosing
+another model of a block file never moves the camera.
 
 The camera list in the status bar (remembered) swaps **Orbit**, turning the model, for **Fly**, flying through it, which
 suits large scenes: W A S D or the arrow keys move, Q / E go down / up, dragging looks around,
@@ -260,6 +281,11 @@ for them from an association. Run it again after updating the plugin:
 it replaces the entries of the version before. (In the source tree the script is
 `tools/file-icons.sh`; `tools/make-file-icons.sh` makes the icons.)
 
+One icon stands for no kind: `icons\empty.ico`, a blank sheet that is faded. It is there to be
+given to files that are to stand back in the lists (backups, say), with an association of your
+own: *Files > Internal Associations (Total Commander only)*, a new entry for `*.bak` with that
+file as its icon. The script leaves such an entry alone.
+
 ### Programs
 
 A program file (application, library, driver, plugin) is shown by what it says about itself:
@@ -291,12 +317,32 @@ is in view is read). Searching (Ctrl+F, or Total Commander's F7) looks through t
 of the part shown: for the text, in UTF-8 and UTF-16, wherever in a row it begins or ends,
 and for bytes written in hexadecimal (`4d 5a 90`). What is found is marked in both columns.
 
-## Coming back to a file
+## From one file to the next
 
-A file is shown as it was left when you come back to it while the view stays open, as when
-moving through files with Quick View: scrolled as far, an image zoomed as much, a model seen
-from the same place. The same holds when a file changed and is shown anew. Closing Quick View
-or Lister forgets all of it: the next time, every file starts at its beginning.
+Nothing is kept per file: a file you come back to starts at its beginning, and is sized and
+drawn as all files of its kind are. What the status bar sets (how pictures are sized, how
+models are drawn, formatted or raw, word wrap, ...) is one setting for all files, and is
+remembered.
+
+How you look at a picture or a 3D model, though, stays for the next one, so that two files can
+be compared by going back and forth between them: the zoom by hand and the place in a picture,
+the camera on a model. That lasts while Quick View or the Lister window stays open, or until
+you give it up: with a click on the percentage (Ctrl+0) for pictures, with Home for models.
+
+## A file that changes
+
+Total Commander asks a plugin for a file when the cursor comes to it, and not again when the
+file changes while it is shown: a file that was still being written would stay as it was at
+that first look (the beginning of a long text, say). So the plugin watches the file on screen
+and shows it anew when it changes, as it was being looked at: a text or Markdown file that is
+being edited or generated stays scrolled where it was, a picture or model that is exported
+again keeps its zoom, place and camera. Left as they are, because they could not be put back
+where they were: a sound or video (it would start over), a PDF, and an HTML page shown as a
+page (its source is shown anew).
+
+Watching means looking at the file's size and date now and then (several times a second at
+first, every few seconds later). Nothing is kept open for it, neither the file nor its folder:
+the plugin is never in the way of a program that writes, renames, replaces or deletes them.
 
 ## Keys
 
@@ -306,7 +352,7 @@ The keys work when the view has the focus (click into it; in Lister it has the f
 |---|---|
 | Ctrl+R | Formatted / raw |
 | Ctrl+F | Find (F7 / F3 use Total Commander's own search dialog) |
-| Ctrl+wheel, Ctrl+Plus / Minus / 0 | Font size (remembered); for an image: zoom, Ctrl+0 = 100 % |
+| Ctrl+wheel, Ctrl+Plus / Minus / 0 | Font size (remembered); for an image: zoom, Ctrl+0 = back to 100 % (to Fit or Fill where that is chosen) |
 | Plus / Minus (image) | Zoom in / out |
 | Arrows, PgUp / PgDn, Home / End | Scroll |
 | Space, Left / Right, Up / Down, M (audio, video) | Play / pause, seek 5 s, volume, mute |
@@ -399,7 +445,12 @@ actions given on the command line (load, next, close, script in the page, screen
 harness and checks that each is shown in the view meant for its kind (`test/expect.sh`), that
 files which are not what their extension says are declined, and that the page reported no
 script errors. `test/mtl-paths.sh` checks that OBJ models find their material libraries and
-textures however these are named. `test/places.sh` checks that a file comes back as it was left.
+textures however these are named. `test/views.sh` checks what stays from one file to the next
+(nothing per file; the zoom and place of a picture, the camera on a model, until the view is
+closed) and that a file that changes while it is shown is shown anew, in place. `test/markdown.sh` checks what
+the Markdown preview makes of HTML written into a file (the cases are in
+`test/markdown-cases.js`: nothing may make what follows it disappear, and HTML that is closed
+must go on working), and that a long file is shown to its last line.
 
 Two tests use the real Total Commander, each in an instance of its own that is closed again
 at the end. Your own configuration is only read:
