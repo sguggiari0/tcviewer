@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "generated": "2026-12-01T10:00:00Z",
+  "items": [
+    { "id": 1, "name": "Sword", "rarity": "epic", "price": 49.99, "position": [1.5, 0, -3], "stats": { "damage": 12, "speed": 1.10 }, "tags": ["melee", "metal"] },
+    { "id": 2, "name": "Potion", "rarity": "common", "price": 1.25, "position": [0, 0.5, 2], "stats": { "damage": 0, "speed": 1 }, "tags": [] },
+    { "id": 3, "name": "Shield", "rarity": "rare", "price": 19.5, "position": [-4, 0, 7.25], "stats": { "damage": 2, "speed": 0.8, "block": 30 }, "tags": ["metal"], "note": "two-handed\nheavy" },
+    { "id": 4, "name": "Bow", "rarity": "rare", "price": null, "position": [12, 3, 0.125], "stats": { "damage": 9, "speed": 1.4 } }
+  ],
+  "enemies": {
+    "orc":   { "hp": 120, "speed": 2.5, "drops": [ { "item": 1, "chance": 0.05 }, { "item": 2, "chance": 0.5 } ] },
+    "wolf":  { "hp": 40,  "speed": 6,   "drops": [ { "item": 2, "chance": 0.2 } ] },
+    "troll": { "hp": 900, "speed": 1,   "drops": [] }
+  }
+}

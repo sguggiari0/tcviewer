@@ -1,0 +1,5 @@
+{"time": "2026-12-01T10:00:00Z", "level": "info", "event": "start", "player": {"id": 17, "name": "Ada"}}
+{"time": "2026-12-01T10:00:04Z", "level": "info", "event": "move", "player": {"id": 17, "name": "Ada"}, "to": [4, 0, 9]}
+{"time": "2026-12-01T10:00:09Z", "level": "warn", "event": "hit", "player": {"id": 17, "name": "Ada"}, "damage": 12.50}
+{"time": "2026-12-01T10:00:15Z", "level": "info", "event": "move", "player": {"id": 21, "name": "Bo"}, "to": [1, 0, -2]}
+{"time": "2026-12-01T10:00:21Z", "level": "error", "event": "disconnect", "player": {"id": 21, "name": "Bo"}, "reason": null}

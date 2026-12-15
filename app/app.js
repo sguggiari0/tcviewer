@@ -25,7 +25,7 @@ const extensionOf = name => (/\.([^.\\\/]+)$/.exec(name) || ['', ''])[1].toLower
 const kindOf = ext =>
     /^(md|markdown|mdown|mkd)$/.test(ext) ? 'markdown' :
     /^(csv|tsv)$/.test(ext) ? 'table' :
-    /^(json|jsonc|json5)$/.test(ext) ? 'json' :
+    /^(json|jsonc|json5|jsonl|ndjson)$/.test(ext) ? 'json' :
     /^(html?|xhtml)$/.test(ext) ? 'html' :
     ext === 'pdf' ? 'pdf' :
     ext === 'rtf' ? 'rtf' :
@@ -73,6 +73,9 @@ const state = {
     autoplay: false,
     modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
+    tabled: false,   // a JSON file is on screen as its tables (see showJsonTable)
+    forceTable: false,   // ... because that was asked for on this file, whatever it is like
+    tableTitle: '',   // ... and this is the one of its tables that is shown
     showGrid: true, showAxes: true,   // the ground grid of the 3D view; its axes (at the origin and in the corner)
     showNames: true,   // of several models shown at once: their names over them
     selection: null,   // the files selected in Total Commander's list, where they are shown at once: { files: [{ path, size, modified }], total, models }
@@ -513,13 +516,54 @@ function closeTable() {
     tableHit = -1;
 }
 
+// The rows of a CSV or TSV text, each an array of its cells. Whatever the text is like, all of
+// it is in them: a row with more cells than the others has them all, and a line with nothing
+// in it is a row with nothing in it (only at the end of the text it is none).
+function csvRows(text, ext) {
+    // What divides the cells is told from the first rows that have something in them (lines of nothing would mislead that).
+    const delimiter = ext === 'tsv' ? '\t' : Papa.parse(text, { preview: 20, skipEmptyLines: 'greedy' }).meta.delimiter;
+    const options = { delimiter, skipEmptyLines: false }, rows = [];
+    // A quote that opens a cell and is never closed would make all the rest of the text that one
+    // cell. It is no quote then, but a character of its cell: it is read as one (a character
+    // that is not in the text stands in for it meanwhile), and the rows go on behind it.
+    const [stand, none] = [1, 2, 3, 4, 5, 6].map(code => String.fromCharCode(code)).filter(character => !text.includes(character));
+    let rest = text, stood = false;
+    for (let tries = 0; ; tries++) {
+        const result = Papa.parse(rest, options), open = none && result.errors.find(error => error.code === 'MissingQuotes');
+        if (!open || tries === 50) {   // (so many of them: this text does not mean quotes the way CSV does, and is read without them)
+            rows.push(...(open ? Papa.parse(rest, { ...options, quoteChar: none }) : result).data);
+            break;
+        }
+        rows.push(...result.data.slice(0, open.row));   // the rows before the one it is in are as they are
+        const begin = open.row ? Papa.parse(rest, { ...options, preview: open.row }).meta.cursor : 0;
+        rest = rest.slice(begin, open.index - 1) + stand + rest.slice(open.index);
+        stood = true;
+    }
+    if (stood) for (const row of rows) for (let at = 0; at < row.length; at++) if (row[at].includes(stand)) row[at] = row[at].replaceAll(stand, '"');
+    while (rows.length && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop();
+    return rows;
+}
+
 async function showTable() {
     const turn = renders;
     await loadScript('vendor/papaparse/papaparse.min.js');
     if (turn !== renders) return;
-    const rows = Papa.parse(state.text, { delimiter: state.ext === 'tsv' ? '\t' : '', skipEmptyLines: 'greedy' }).data;
-    if (!rows.some(row => row.length)) throw new Error('no data');
+    const rows = csvRows(state.text, state.ext);
+    if (!rows.length) throw new Error('no data');
     await showGrid(rows);
+}
+
+// What a cell of a table says, for the page: with its spaces as they are (see app.css), and a
+// sign where a line ends inside it, so that all of it is on the one line a row has.
+const cellHtml = text => escapeHtml(text).replace(/\r\n|\n|\r/g, '<span class="tb-break">↵</span>');
+// How wide a character of a font is (the columns of a table are made as wide as their longest text).
+function charWidth(font) {
+    const probe = document.body.appendChild(document.createElement('span'));
+    probe.style.cssText = 'position:absolute;visibility:hidden;font:' + font;
+    probe.textContent = '0'.repeat(100);
+    const width = probe.getBoundingClientRect().width / 100;
+    probe.remove();
+    return width;
 }
 
 // Shows rows of cell texts (of a CSV file, or of a sheet of a spreadsheet) as a table.
@@ -540,6 +584,14 @@ async function showGrid(rows, sheet = false) {
     // The first row is taken as the header unless it looks like data.
     const hasHeader = !sheet && rows.length > 1 && rows[0].every(cell => cell.trim() !== '' && isNaN(cell));
     const titles = hasHeader ? rows.shift() : [];
+    // How many cells a row of a text file is meant to have: as many as there are titles, or as
+    // most rows have. A row with more or fewer (and not just nothing) is marked: all of it is
+    // shown, in columns of its own where it has more, but something is wrong with it.
+    const blank = row => row.length === 1 && row[0] === '';
+    const lengths = new Map();
+    if (!sheet && !hasHeader) for (const row of rows) if (!blank(row)) lengths.set(row.length, (lengths.get(row.length) || 0) + 1);
+    const usual = sheet ? -1 : hasHeader ? titles.length : [...lengths].reduce((most, entry) => entry[1] > most[1] ? entry : most, [width, 0])[0];
+    let uneven = 0;
     // One pass over the data: the records for Tabulator, and per column the longest value (for the
     // column width; Tabulator itself would only measure the rows on screen) and whether it is numeric.
     const longest = new Array(width).fill(0), numbers = new Array(width).fill(0), texts = new Array(width).fill(0);
@@ -550,25 +602,30 @@ async function showGrid(rows, sheet = false) {
             if (cell.length > longest[i]) longest[i] = cell.length;
             if (cell.trim() !== '') isNaN(cell.replace(/,(?=\d{3})/g, '')) ? texts[i]++ : numbers[i]++;
         }
+        if (usual >= 0 && row.length !== usual && !blank(row)) { record.u = 1; uneven++; }
         return record;
     });
-    const probe = document.body.appendChild(document.createElement('span'));
-    probe.style.cssText = 'position:absolute;visibility:hidden;font:' + (sheet ? '11pt Calibri, "Segoe UI", sans-serif' : 'var(--font-px) var(--mono)');
-    probe.textContent = '0'.repeat(100);
-    const charWidth = probe.getBoundingClientRect().width / 100;
-    probe.remove();
-    const widthFor = chars => Math.ceil(Math.min(chars, 60) * charWidth) + 18;
+    const wide = charWidth(sheet ? '11pt Calibri, "Segoe UI", sans-serif' : 'var(--font-px) var(--mono)');
+    const widthFor = chars => Math.ceil(Math.min(chars, 60) * wide) + 18;
     const columns = [{ title: '', field: '#', formatter: 'rownum', hozAlign: 'right', headerSort: false, frozen: true, resizable: false, cssClass: 'rownum', width: widthFor(String(rows.length).length + 1) }];
     for (let i = 0; i < width; i++) {
         const numeric = numbers[i] > 0 && !texts[i];
         const title = sheet ? columnLetters(i) : titles[i] || `Column ${i + 1}`;
-        columns.push({ title: escapeHtml(title), field: 'c' + i, hozAlign: numeric ? 'right' : 'left', sorter: numeric ? 'number' : 'string', width: widthFor(Math.max(longest[i], title.length + 5)), ...(sheet ? { headerSort: false, headerHozAlign: 'center', hozAlign: 'left', formatter: sheetCell } : {}) });
+        columns.push({ title: escapeHtml(title), field: 'c' + i, hozAlign: numeric ? 'right' : 'left', sorter: numeric ? 'number' : 'string', width: widthFor(Math.max(longest[i], title.length + 5)),
+            ...(sheet ? { headerSort: false, headerHozAlign: 'center', hozAlign: 'left', formatter: sheetCell } : { formatter: cell => cellHtml(String(cell.getValue() ?? '')) }) });
     }
-    state.info = `${plural(rows.length, 'row')} × ${plural(width, 'column')}`;
+    state.info = `${plural(rows.length, 'row')} × ${plural(width, 'column')}` + (uneven ? `, ${plural(uneven, 'row')} with more or fewer cells` : '');
     $('sheets').hidden = !(state.sheets && state.sheets.length > 1);   // the names of a spreadsheet's sheets
+    $('notes').hidden = true;
+    await buildGrid(columns, data, JSON.stringify([sheet, columns.map(({ field, title, width }) => [field, title, width])]), sheet);
+}
+
+// Puts a table on screen: Tabulator's columns, and a record for every row. `shape` says what
+// table it is (its columns, as a text).
+async function buildGrid(columns, data, shape, sheet = false) {
+    const turn = renders;
     // The same file, shown anew (it changed), with the columns it had: only its rows are exchanged,
     // which leaves the table as it is, scrolled and sorted. Else it is set up anew, sorted as it was.
-    const shape = JSON.stringify([sheet, columns.map(({ field, title, width }) => [field, title, width])]);
     let sorted = [];
     if (anew && table && state.pane === 'table') {
         if (table.built && table.shape === shape && await table.replaceData(data).then(() => true, () => false)) {
@@ -576,7 +633,9 @@ async function showGrid(rows, sheet = false) {
             return;
         }
         if (turn !== renders) return;
-        try { sorted = table.getSorters().map(({ field, dir }) => ({ column: field, dir })).filter(({ column }) => columns.some(({ field }) => field === column)); } catch {}
+        const fields = new Set(), collect = list => list.forEach(column => column.columns ? collect(column.columns) : fields.add(column.field));
+        collect(columns);
+        try { sorted = table.getSorters().map(({ field, dir }) => ({ column: field, dir })).filter(({ column }) => fields.has(column)); } catch {}
     }
     closeTable();
     $('table').classList.toggle('sheet', sheet);
@@ -589,11 +648,120 @@ async function showGrid(rows, sheet = false) {
         selectableRows: 1,
         placeholder: 'No rows',
         initialSort: sorted,
+        rowFormatter: row => { if (row.getData().u) row.getElement().classList.add('uneven'); },   // (see showGrid)
     });
     grid.shape = shape;
     grid.on('tableBuilt', () => { grid.built = true; });
     grid.on('scrollVertical', () => reportPercent());
     focusGrid(grid, 'table');
+}
+
+// A cell or a heading that is too narrow for what it says tells all of it when the pointer rests on it.
+$('grid').addEventListener('mouseover', e => {
+    const cell = e.target.closest && e.target.closest('.tabulator-cell, .tabulator-col-title');
+    if (cell) cell.title = cell.scrollWidth > cell.clientWidth ? cell.textContent.replace(/↵/g, '\n') : '';
+});
+
+// --- JSON as tables ------------------------------------------------------------
+// A JSON file that holds tables can be looked at as tables (see json-table.js for what counts
+// as one): each on a tab of its own where there are several, what is in no table as notes over
+// them. It is the third way to look at a JSON file, beside its text set out in lines and its
+// text as it is, and one setting for all JSON files as those are: with tables chosen, a file
+// that is mostly tables is shown as tables and any other as text.
+let jsonDoc = null;   // the tables of the JSON text at hand: { id (of the text), doc, error }
+
+// The tables in the JSON text at hand, or why it has none: { doc, error }. Found once for a text.
+async function jsonTables() {
+    await loadScript('json-table.js');
+    if (!jsonDoc || jsonDoc.id !== state.textId) {
+        jsonDoc = { id: state.textId, doc: null, error: '' };
+        try {
+            jsonDoc.doc = tcvJsonTable.tabulate(tcvJsonTable.parse(state.text));
+        } catch (e) {
+            jsonDoc.error = e && e.message || String(e);
+        }
+    }
+    return jsonDoc;
+}
+
+// A cell of a JSON table. What it is shows: a number stands at the right; null, true and false
+// are set apart from texts, and so is what is written as JSON because it has parts; a text
+// among other things stands in quotes; where the row has nothing, there is nothing.
+const jsonCell = (cell, column) => {
+    const data = cell.getData(), text = data[column.field], kind = data.t[column.at];
+    return kind === '-' ? '' : kind === 's' ? (column.quoted ? escapeHtml(JSON.stringify(text)) : cellHtml(text)) : kind === 'n' ? escapeHtml(text) :
+        kind === 'e' ? '<span class="tb-dim">""</span>' : kind === 'z' ? '<span class="tb-dim">null</span>' :
+        `<span class="${kind === 'b' ? 'tb-word' : 'tb-json'}">${escapeHtml(text)}</span>`;
+};
+
+// Shows a JSON file as its tables, if that is how it is to be shown: it was asked for on this
+// file (state.forceTable), or tables are chosen and most of the file is tables. False if it is
+// not shown so. tabled: its tables are on screen (the file changed, and is shown anew).
+async function showJsonTable(tabled) {
+    const turn = renders;
+    const { doc, error } = await jsonTables();
+    await loadScript('vendor/tabulator/tabulator.min.js');
+    if (turn !== renders) return true;
+    if (!doc) {
+        if (anew && tabled) throw new Error(error);   // perhaps it is still being written: the tables stay (see render)
+        if (state.forceTable) flash('No table: ' + error);
+        state.forceTable = false;
+        return false;
+    }
+    if (!state.forceTable && !(store.get('json.table') !== '0' && doc.mostly)) return false;
+    const tables = doc.tables;
+    // The table that was on screen, by its name; else the first that is a table of several rows.
+    let at = tables.findIndex(one => one.title === state.tableTitle);
+    if (at < 0) at = Math.max(0, tables.findIndex(one => one.rows >= 2 && (one.kind === 'records' || one.kind === 'rows')));
+    const shown = tables[at], built = shown.built || (shown.built = shown.build());
+    state.tableTitle = shown.title;
+    const wide = charWidth('var(--font-px) var(--mono)'), widthFor = chars => Math.ceil(Math.min(chars, 60) * wide) + 18;
+    const shape = [shown.title];
+    const column = from => {
+        const title = from.title === '' ? '""' : from.title;
+        if (from.columns) return { title: escapeHtml(title), columns: from.columns.map(column) };
+        const width = widthFor(Math.max(from.chars + (from.quoted ? 2 : 0), title.length + 5));
+        shape.push(from.field, title, width);
+        const common = { title: escapeHtml(title), field: from.field, hozAlign: from.numeric ? 'right' : 'left', sorter: from.numeric ? 'number' : 'string', width };
+        return from.head === 'index' ? { ...common, frozen: true, cssClass: 'rownum' } :   // the number of the row (in its array), or of the row it belongs to
+            from.head ? { ...common, frozen: true, cssClass: 'rowkey', formatter: cell => cellHtml(String(cell.getValue())) } :   // its key
+            { ...common, formatter: jsonCell, formatterParams: from };
+    };
+    const columns = built.columns.map(column);
+    $('sheets').replaceChildren(...tables.map((one, i) => {
+        const button = Object.assign(document.createElement('button'), { className: i === at ? 'on' : '', title: `${one.title}: ${plural(one.rows, 'row')}` });
+        button.append(one.title, Object.assign(document.createElement('small'), { textContent: one.rows.toLocaleString('en-US') }));
+        button.addEventListener('click', () => {
+            if (i === at || !jsonDoc || jsonDoc.doc !== doc || !state.tabled) return;
+            state.tableTitle = one.title;
+            render();
+        });
+        return button;
+    }));
+    $('sheets').hidden = tables.length < 2;
+    $('notes').replaceChildren(...doc.notes.map(({ path, text }) => {
+        const item = document.createElement('span');
+        item.append(Object.assign(document.createElement('b'), { textContent: path }), ' ' + text);
+        return item;
+    }));
+    $('notes').hidden = !doc.notes.length;
+    const count = built.leaves + built.columns.filter(one => one.head === 'key').length;   // (the numbers of the rows are no column of the file)
+    state.info = `${plural(shown.rows, 'row')} × ${plural(count, 'column')}` + (tables.length > 1 ? `, table ${at + 1} of ${tables.length}` : '');
+    await buildGrid(columns, built.data, JSON.stringify(shape));
+    if (turn === renders) state.tabled = true;
+    return true;
+}
+
+// How a JSON file is shown where it is not shown as it is: as its tables, or as its text set
+// out in lines. Asked for here, this file is shown as tables whatever it is like.
+function setJsonTable(tables) {
+    if (!state.loadedId || (!state.raw && tables === state.tabled)) return;
+    store.set('json.table', tables ? '1' : '0');
+    store.set('raw.json', '0');
+    state.raw = false;
+    state.forceTable = tables;
+    if (stale) showAnew(stale);   // the file has changed since it was handed over (see watchFile): as it is now
+    else render();
 }
 
 // --- images ------------------------------------------------------------------
@@ -3366,6 +3534,7 @@ function formatJson(src) {
             newline();
             out.push(c);
             i++;
+            if (!depth && skipSpace(i) < n && !',/'.includes(src[skipSpace(i)])) out.push('\n');   // another value follows (JSON Lines): on a line of its own
         } else if (c === ',') {
             out.push(c);
             newline();
@@ -3487,9 +3656,12 @@ async function render() {
         } else {
             await loadText();
             if (turn !== renders) return;
+            const tabled = state.tabled;
+            state.tabled = false;
             if (formatted && state.kind === 'markdown') await showMarkdown();
             else if (formatted && state.kind === 'table') await showTable();
-            else await showEditor(formatted ? formatJson(state.text) : state.text, mode);
+            else if (formatted && state.kind === 'json' && await showJsonTable(tabled)) {}   // as its tables
+            else if (turn === renders) await showEditor(formatted ? formatJson(state.text) : state.text, mode);
         }
     } catch (e) {   // the formatted view failed: the raw text always works, where there is text
         if (turn !== renders) return;
@@ -3602,7 +3774,8 @@ async function load(msg) {
     anew = msg.path === shownPath && !!state.loadedId;
     const place = anew ? scrollPlace() : null;
     // What is known of the file as it is on screen: for when it cannot be shown anew, and stays (see render).
-    const before = anew ? { sheets: state.sheets, text: state.text, textId: state.textId, encoding: state.encoding, eol: state.eol, size: state.size } : null;
+    const before = anew ? { sheets: state.sheets, text: state.text, textId: state.textId, encoding: state.encoding, eol: state.eol, size: state.size, tabled: state.tabled } : null;
+    if (!anew) Object.assign(state, { tabled: false, forceTable: false, tableTitle: '' });   // another file: shown as files of its kind are
     stale = null;
     const id = state.id = msg.id;
     renders++;
@@ -3690,8 +3863,10 @@ function updateStatus() {
     const sheet = file && state.pane === 'tiles' && tiles;   // several pictures at once
     $('st-info').textContent = file ? [state.info, formatSize(state.size)].filter(Boolean).join(', ') : '';
     $('st-view').hidden = !(file && hasRawView());
+    $('st-table').hidden = state.kind !== 'json';   // a JSON file can be looked at as tables as well
+    $('st-table').classList.toggle('on', state.tabled);
     $('st-formatted').textContent = FORMATTED[state.kind] || '';
-    $('st-formatted').classList.toggle('on', !state.raw);
+    $('st-formatted').classList.toggle('on', !state.raw && !state.tabled);
     $('st-raw').classList.toggle('on', state.raw);
     $('st-wrap').hidden = state.pane !== 'editor';
     $('st-wrap').classList.toggle('on', state.wrap);
@@ -3761,7 +3936,8 @@ function setWrap(wrap) {
 
 // A click on a button of the status bar does not take the focus from the view: its keys go on working.
 $('status').addEventListener('mousedown', e => { if (e.target.closest('button')) e.preventDefault(); });
-$('st-formatted').addEventListener('click', () => setRaw(false));
+$('st-table').addEventListener('click', () => setJsonTable(true));
+$('st-formatted').addEventListener('click', () => state.kind === 'json' ? setJsonTable(false) : setRaw(false));
 $('st-raw').addEventListener('click', () => setRaw(true));
 $('st-wrap').addEventListener('click', () => setWrap(!state.wrap));
 $('st-checker').addEventListener('click', () => setChecker(!state.checker));
@@ -3879,7 +4055,8 @@ function searchTable(msg, grid = table, field = '') {
     let i = msg.first ? (msg.backwards ? rows.length - 1 : 0) : tableHit + step;
     for (let tries = 0; tries < rows.length; tries++, i += step) {
         i = (i + rows.length) % rows.length;
-        if (!(field ? pattern.test(rows[i].getData()[field]) : Object.values(rows[i].getData()).some(cell => pattern.test(cell)))) continue;
+        // (In all cells of the row: they are the fields that begin with c. What else a row has says what it is like.)
+        if (!(field ? pattern.test(rows[i].getData()[field]) : Object.entries(rows[i].getData()).some(([name, cell]) => name[0] === 'c' && cell != null && pattern.test(cell)))) continue;
         tableHit = i;
         grid.deselectRow();
         rows[i].select();
@@ -3998,7 +4175,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, markdownHtml, markdownAnchors, modelThumbnail, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; }, get tiles() { return tiles; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, markdownHtml, markdownAnchors, modelThumbnail, csvRows, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; }, get tiles() { return tiles; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

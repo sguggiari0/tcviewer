@@ -38,8 +38,8 @@ versions gave it.
 | Code (`py`, `lua`, `luau`, `js`, `ts`, `ps1`, `bat`, `h`, `cpp`, `cs`, …) | Syntax highlighting, Monokai, Consolas, line numbers, folding |
 | Text of any extension | Same look, no highlighting |
 | Markdown | Rendered **preview**, or raw |
-| CSV / TSV | Sortable **table**, or raw |
-| JSON | Re-indented and foldable, or raw |
+| CSV / TSV | Sortable **table** of all that is in the file, or raw |
+| JSON, JSON Lines | The **tables** in it, or re-indented and foldable, or raw |
 | Images (`png`, `jpg`, `gif`, `bmp`, `ico`, `webp`, `avif`, `svg`, `tiff`, `heic`, `psd`) | The picture at 100 %, zoomable; `svg` also as source |
 | Folders | What they contain: totals, and the children by size |
 | Audio, video (`mp3`, `wav`, `flac`, `ogg`, `opus`, `m4a`, `mp4`, `webm`, `mov`, `mkv`) | Player, ready to play (or playing, with **Autoplay**) |
@@ -78,6 +78,51 @@ sentence, a `<details>` by itself) is shown as the text it is, and so are the ta
 whose content a browser does not read as HTML (`<script>`, `<style>`, `<iframe>`, ...; GitHub
 does the same) and a comment that never ends. HTML that is closed works as on GitHub:
 `<details>`, `<div align="center">`, `<kbd>`, `<img width=...>`, `<br>`.
+
+### Tables: CSV and JSON
+
+A CSV or TSV file is a table, sorted by a click on a heading; its first row gives the headings
+unless it looks like data. The table shows the file as it is written, whatever it is like:
+
+- a row with more cells than the others has them all, in columns of their own; a line with
+  nothing in it, or with nothing but commas, is a row with nothing in it
+- spaces around a value stay, and a line break inside a quoted cell is shown as ↵
+- a quote that opens a cell and is never closed is taken as the character it is, and the rows
+  go on behind it (it does not make the rest of the file one cell)
+- rows with more or fewer cells than the others are marked at their number, and counted in the
+  status bar
+- a cell or a heading that is too narrow for its text says all of it when the pointer rests on it
+
+A JSON file can be looked at in three ways, chosen in the status bar for all JSON files:
+**Table**, **Formatted** (its text set out in lines, foldable) and **Raw**. With Table chosen,
+a file that is mostly tables is shown as tables and any other as text; a click on Table shows
+the tables of any file (of one that has none: all its values, by their paths). What counts as
+a table:
+
+- an array of objects: a row each, a column for every key that occurs, in the order of the file
+- an object whose values are objects with much the same keys: a row each, with its key in front
+- an array of arrays: a row each (the columns are named by a first row of names, or by an array
+  of as many names beside it); and an object of arrays of one length: a column each
+- JSON Lines (`.jsonl`, `.ndjson`): a row for every value
+
+Few files are just one table, so:
+
+- A value that has parts gets a column for each part, under a common heading: an object in the
+  rows (`"stats": {"hp": 5, "speed": 2}`) one for each of its keys, a vector
+  (`"position": [1, 2, 3]`: an array of two to four numbers, as many in every row) one for each
+  place. What else has parts is written into its cell as JSON.
+- An array of objects inside the rows (the `drops` of every enemy) is a table of its own as
+  well, with the row each of them belongs to in front.
+- Several tables are on tabs, each with its number of rows.
+- What is in no table (a `version` before the data, settings beside it) stands over the tables
+  with its path, or on a tab of its own if it is much.
+
+The cells say what the file says. A number has the digits it has in the file (`1.10`,
+`12345678901234567890`); `null`, `true` and `false` are set apart from texts; an empty text is
+`""` and a key that a row does not have an empty cell; a text among numbers stands in quotes;
+a key that an object has twice has two columns. Comments, commas after the last item and the
+rest of JSON5 are read as well. A file that cannot be read as JSON to its end has no tables
+(a click on Table says where it stops) and is shown as text, where nothing of it is lost.
 
 ### Images
 
@@ -430,7 +475,7 @@ rest, mostly with existing libraries:
 |---|---|
 | [Ace](https://ace.c9.io/) | Editor, syntax highlighting, themes, find |
 | [marked](https://marked.js.org/) + [DOMPurify](https://github.com/cure53/DOMPurify) + [github-markdown-css](https://github.com/sindresorhus/github-markdown-css) | Markdown preview |
-| [PapaParse](https://www.papaparse.com/) + [Tabulator](https://tabulator.info/) | Tables (CSV, spreadsheets, folders, archives) |
+| [PapaParse](https://www.papaparse.com/) + [Tabulator](https://tabulator.info/) | Tables (CSV, JSON, spreadsheets, folders, archives) |
 | The browser engine itself | PNG, JPEG, GIF, BMP, ICO, WebP, AVIF, SVG; audio and video; PDF; fonts |
 | Windows Imaging Component (the codecs installed in Windows), from the plugin | TIFF, HEIC, JPEG XR, and the details of every image |
 | [ag-psd](https://github.com/Agamnentzar/ag-psd) | Photoshop files |
@@ -490,7 +535,12 @@ textures however these are named. `test/views.sh` checks what stays from one fil
 closed) and that a file that changes while it is shown is shown anew, in place. `test/markdown.sh` checks what
 the Markdown preview makes of HTML written into a file (the cases are in
 `test/markdown-cases.js`: nothing may make what follows it disappear, and HTML that is closed
-must go on working), and that a long file is shown to its last line. `test/thumbs.sh` checks
+must go on working), and that a long file is shown to its last line. `test/tables.sh` checks
+the tables of text files (the cases are in `test/table-cases.js`: the tables found in JSON
+texts of many shapes, and the rows of CSV texts, malformed ones among them; every value and
+key of a text must be somewhere in what is shown), how a JSON file is shown (as tables where
+it is mostly tables, Table / Formatted / Raw, tabs, a text that is no JSON) and that a table
+stays as it is looked at while its file changes. `test/thumbs.sh` checks
 the thumbnails (the harness's `thumb` action asks for one and says what is in it): that the
 outermost pixels of a picture are the edges of its thumbnail, that a small picture is not
 enlarged and a photo is turned, and that a model is inside with all of it and fills the

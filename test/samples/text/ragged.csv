@@ -1,0 +1,13 @@
+id,name,rarity,qty
+1,Sword,epic,1
+2,Potion,common,5,EXTRA-CELL,AND-ANOTHER
+3,Shield
+4,"Bow, long",rare,1
+
+5,  Arrow  ,common,120
+6,"Helmet
+with a second line",common,3
+7,"Ring ""of power""",epic,1
+,,,
+8,Cloak,rare,"an open quote, never closed
+9,Boots,common,2

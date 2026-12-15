@@ -45,6 +45,7 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #status button.on { opacity: 1; }
 #status .seg { display: flex; }
 #status .seg button + button { margin-left: 7px; padding-left: 7px; border-left: var(--px) solid var(--status-line); }
+#status .seg button[hidden] + button { margin-left: 0; padding-left: 0; border-left: 0; }   /* the first that is there */
 
 /* --- editor (Ace), Sublime Text look ------------------------------------- */
 .ace_editor .ace_gutter { background: var(--bg); }
@@ -90,6 +91,18 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #main .tabulator .tabulator-row .tabulator-cell { padding: 3px 8px; border-right: 1px solid color-mix(in srgb, var(--fg) 8%, var(--bg)); user-select: text; }
 #main .tabulator .tabulator-row .tabulator-cell.rownum, #main .tabulator .tabulator-header .tabulator-col.rownum { background: var(--bg); color: var(--dim); border-right: 1px solid var(--border); }
 #main .tabulator .tabulator-row .tabulator-cell.tabulator-frozen.tabulator-frozen-left { border-right: 1px solid var(--border); }
+/* The cells of a text file's table (CSV, JSON) say what the file says: spaces stay as they are,
+   and where a line ends inside a cell there is a sign for it (the row has one line). A row of
+   a CSV file with more or fewer cells than the others is marked at its number. */
+#main #table:not(.sheet) .tabulator .tabulator-row .tabulator-cell { white-space: pre; }
+#table .tb-break { color: var(--accent); opacity: .8; }
+#table .tb-dim { color: var(--dim); }
+#table .tb-word { color: var(--accent); }
+#table .tb-json { color: color-mix(in srgb, var(--fg) 72%, var(--bg)); }
+#main #table .tabulator .tabulator-row.uneven .tabulator-cell.rownum { color: var(--accent); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+#main #table .tabulator .tabulator-row .tabulator-cell.rowkey { background: var(--bg); border-right: 1px solid var(--border); }
+#main #table .tabulator .tabulator-header .tabulator-col.tabulator-col-group { border-right: 1px solid var(--border); }
+#main #table .tabulator .tabulator-header .tabulator-col-group .tabulator-col-group-cols { border-top: 1px solid var(--border); }
 #main .tabulator .tabulator-placeholder span { color: var(--dim); }
 
 /* --- find box (Ctrl+F in the editor) -------------------------------------- */
@@ -172,6 +185,13 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #sheets button { all: unset; padding: 3px 12px 4px; border: 1px solid transparent; border-bottom: 0; border-radius: 4px 4px 0 0; color: var(--dim); cursor: pointer; }
 #sheets button:hover { color: var(--fg); }
 #sheets button.on { background: var(--bg); border-color: var(--border); color: var(--fg); margin-bottom: -1px; padding-bottom: 5px; }
+/* The tables of a JSON file have their number of rows beside their names; what is in no table
+   stands over them, each thing with its path. Neither takes more than a part of the view. */
+#sheets { max-height: 30%; overflow-y: auto; }
+#sheets button small { margin-left: 6px; font-size: 8pt; opacity: .7; }
+#notes { flex: none; display: flex; flex-wrap: wrap; gap: 2px 20px; max-height: 25%; overflow-y: auto; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--border);
+  font: var(--font-px) var(--mono); white-space: pre; user-select: text; }
+#notes b { font-weight: normal; color: var(--dim); }
 
 /* --- office documents: pages (and slides) on the view's background, like a PDF ---------- */
 #office { overflow: auto; outline: none; padding: 16px; box-sizing: border-box; }
