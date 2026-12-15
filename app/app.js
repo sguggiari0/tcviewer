@@ -74,7 +74,6 @@ const state = {
     modelMode: '',   // how a 3D model is drawn: wire | solid | solidwire | textured | texturedwire | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
     tabled: false,   // a JSON file is on screen as its tables (see showJsonTable)
-    forceTable: false,   // ... because that was asked for on this file, whatever it is like
     tableTitle: '',   // ... and this is the one of its tables that is shown
     showGrid: true, showAxes: true,   // the ground grid of the 3D view; its axes (at the origin and in the corner)
     showNames: true,   // of several models shown at once: their names over them
@@ -666,9 +665,12 @@ $('grid').addEventListener('mouseover', e => {
 // A JSON file that holds tables can be looked at as tables (see json-table.js for what counts
 // as one): each on a tab of its own where there are several, what is in no table as notes over
 // them. It is the third way to look at a JSON file, beside its text set out in lines and its
-// text as it is, and one setting for all JSON files as those are: with tables chosen, a file
-// that is mostly tables is shown as tables and any other as text.
+// text as it is, and one setting for all JSON files as those are: Table shows as tables the
+// files that are mostly tables, and the others as text; chosen on a file that is not mostly
+// tables, it shows every JSON file as tables from then on (Formatted takes that back). No
+// file has a way of its own.
 let jsonDoc = null;   // the tables of the JSON text at hand: { id (of the text), doc, error }
+let jsonAsked = false;   // Table was just clicked: a file that has no tables says why
 
 // The tables in the JSON text at hand, or why it has none: { doc, error }. Found once for a text.
 async function jsonTables() {
@@ -694,21 +696,22 @@ const jsonCell = (cell, column) => {
         `<span class="${kind === 'b' ? 'tb-word' : 'tb-json'}">${escapeHtml(text)}</span>`;
 };
 
-// Shows a JSON file as its tables, if that is how it is to be shown: it was asked for on this
-// file (state.forceTable), or tables are chosen and most of the file is tables. False if it is
-// not shown so. tabled: its tables are on screen (the file changed, and is shown anew).
+// Shows a JSON file as its tables, if that is how JSON files are shown (see above). False if
+// it is not shown so. tabled: its tables are on screen (the file changed, and is shown anew).
 async function showJsonTable(tabled) {
     const turn = renders;
     const { doc, error } = await jsonTables();
     await loadScript('vendor/tabulator/tabulator.min.js');
     if (turn !== renders) return true;
+    const asked = jsonAsked;
+    jsonAsked = false;
     if (!doc) {
         if (anew && tabled) throw new Error(error);   // perhaps it is still being written: the tables stay (see render)
-        if (state.forceTable) flash('No table: ' + error);
-        state.forceTable = false;
+        if (asked) flash('No table: ' + error);
         return false;
     }
-    if (!state.forceTable && !(store.get('json.table') !== '0' && doc.mostly)) return false;
+    const level = store.get('json.table') || '1';   // '0': as text; '1': as tables if it is mostly tables; 'all': as tables
+    if (level === '0' || (level === '1' && !doc.mostly)) return false;
     const tables = doc.tables;
     // The table that was on screen, by its name; else the first that is a table of several rows.
     let at = tables.findIndex(one => one.title === state.tableTitle);
@@ -752,14 +755,22 @@ async function showJsonTable(tabled) {
     return true;
 }
 
-// How a JSON file is shown where it is not shown as it is: as its tables, or as its text set
-// out in lines. Asked for here, this file is shown as tables whatever it is like.
-function setJsonTable(tables) {
+// What JSON files are shown as, where they are not shown as they are: their tables, or their
+// text set out in lines (see above for what Table means, and when it means every file).
+async function setJsonTable(tables) {
     if (!state.loadedId || (!state.raw && tables === state.tabled)) return;
-    store.set('json.table', tables ? '1' : '0');
+    const id = state.id;
+    let level = '0';
+    if (tables) {
+        await loadText();
+        const { doc } = await jsonTables();
+        if (id !== state.id) return;
+        level = store.get('json.table') === 'all' || (doc && !doc.mostly) ? 'all' : '1';
+        jsonAsked = true;
+    }
+    store.set('json.table', level);
     store.set('raw.json', '0');
     state.raw = false;
-    state.forceTable = tables;
     if (stale) showAnew(stale);   // the file has changed since it was handed over (see watchFile): as it is now
     else render();
 }
@@ -1519,7 +1530,8 @@ async function showMedia() {
     element.controls = true;
     element.preload = 'metadata';
     element.volume = Math.min(1, Math.max(0, Number(store.get('media.volume') ?? 1)));
-    element.addEventListener('volumechange', () => store.set('media.volume', String(element.volume)));
+    element.muted = store.get('media.muted') === '1';   // as loud, and as silent, as the one before
+    element.addEventListener('volumechange', () => { store.set('media.volume', String(element.volume)); store.set('media.muted', element.muted ? '1' : '0'); });
     const ready = new Promise((resolve, reject) => {
         element.addEventListener('loadedmetadata', resolve, { once: true });
         element.addEventListener('error', () => reject(new Error('the browser engine cannot play this file')), { once: true });
@@ -1639,11 +1651,14 @@ const UNIT_NAMES = [[1, 'm'], [0.01, 'cm'], [0.001, 'mm'], [0.0254, 'in'], [0.30
 const unitName = meters => (UNIT_NAMES.find(([size]) => Math.abs(size - meters) < size * 1e-4) || [0, meters > 0 ? `${+meters.toPrecision(4)} m` : ''])[1];
 let model = null;        // the scene on screen: { THREE, renderer, scene, camera, controls, draw, ... }
 let stepWorker = null;   // reading a STEP file, which can take a while
-// The camera stays from one model to the next, as the place in a picture does (see imageView):
-// two versions of a model can be compared by going back and forth between them. Home, or
-// Recenter in the status bar, gives a model its own first view again; so does closing the view.
-let modelView = null;    // the view chosen by hand on the last model, for the next: { position, target, radius }
-let keepModelView = false;   // the next model gets the very view of this one (another model of the same file was chosen)
+// The camera stays from one model to the next: where it stands, where it looks and how far
+// off it is, exactly, whatever the next model is like and whether or not the camera was moved
+// by hand. Two versions of a model are compared by going back and forth between them, and a
+// model that is exported again stays as it is looked at. Only the first model of a view is
+// given a view of its own (all of it, from the front right); Home, or Recenter in the status
+// bar, gives that to the model at hand, and the models after it are then seen from there. It
+// ends when the view is closed. (A scene of several selected models has a view of its own.)
+let modelView = null;    // where the camera was on the model before: { position, target }
 // Which of the models of a block asset file, or of the maps of a map file, is shown: { path, index }
 // (index -1: all the models of an asset file, side by side).
 let blockPick = { path: '', index: 0 };
@@ -1655,8 +1670,7 @@ function closeModel() {
     const closing = model;
     model = null;   // first: whatever goes wrong below, the view is closed
     if (!closing) return;
-    modelView = keepModelView ? { ...closing.view(true), exact: true } : closing.view() || modelView;
-    keepModelView = false;
+    modelView = closing.view() || modelView;
     closing.observer.disconnect();
     closing.controls.dispose();
     if (closing.environment) closing.environment.dispose();
@@ -2306,6 +2320,13 @@ async function showModel() {
         if (mixer && model.playing) mixer.update(Math.min(elapsed, 0.1));
         const flying = flyStep(Math.min(elapsed, 0.1));
         const width = $('model').clientWidth, height = $('model').clientHeight, corner = Math.round(Math.min(64, Math.max(40, Math.min(width, height) / 8)));
+        // What is in the picture reaches from just before the camera to behind the model, wherever
+        // the camera stands: it may have come from a model of another size, or stand far off.
+        const far = Math.max(radius * 400, (camera.position.distanceTo(center) + radius) * 2);
+        if (far !== camera.far) {
+            Object.assign(camera, { near: far / 40000, far });
+            camera.updateProjectionMatrix();
+        }
         renderer.setViewport(0, 0, width, height);
         renderer.clear();
         renderer.render(scene, camera);
@@ -2334,7 +2355,7 @@ async function showModel() {
         renderer.setSize(width, height);
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
-        if (!moved) {   // until the model has been turned by hand, keep all of it in view
+        if (!moved) {   // the first view: all of the model (and so it stays when the window changes, until the model is turned by hand)
             controls.target.copy(center);
             // Several models are brought as near as shows all of them, with room for their names.
             if (several && fitModel(THREE, camera, object, new THREE.Vector3(...MODEL_VIEW), 0.86)) {
@@ -2345,14 +2366,11 @@ async function showModel() {
             } else frameModel(THREE, camera, center, radius);
             controls.update();
             controls.saveState();   // what Home goes back to
-            // A view chosen by hand on the model before: the very same here. Only for a model of
-            // another order of size (the same scene in centimetres, say) it is scaled to fit.
-            const far = modelView && new THREE.Vector3().fromArray(modelView.target).multiplyScalar(radius / modelView.radius > 0.5 && radius / modelView.radius < 2 ? 1 : radius / modelView.radius).distanceTo(center) > radius * 8;
-            if (modelView && !several && (modelView.exact || !far)) {   // (a model that lies elsewhere altogether gets its own first view)
-                const ratio = radius / modelView.radius, scale = modelView.exact || (ratio > 0.5 && ratio < 2) ? 1 : ratio;
-                modelView.exact = false;
-                controls.target.fromArray(modelView.target).multiplyScalar(scale);
-                camera.position.fromArray(modelView.position).multiplyScalar(scale);
+            // Not the first model of this view: the camera is where it was on the model before,
+            // exactly, wherever this model lies and however large it is (see modelView).
+            if (modelView && !several) {
+                controls.target.fromArray(modelView.target);
+                camera.position.fromArray(modelView.position);
                 controls.update();
                 moved = true;
             }
@@ -2368,7 +2386,7 @@ async function showModel() {
     // fast, the wheel sets the speed.
     const FLY_KEYS = { w: [0, 0, -1], s: [0, 0, 1], a: [-1, 0, 0], d: [1, 0, 0], e: [0, 1, 0], q: [0, -1, 0],
         arrowup: [0, 0, -1], arrowdown: [0, 0, 1], arrowleft: [-1, 0, 0], arrowright: [1, 0, 0] };
-    const fly = { on: false, keys: new Set(), fast: false, speed: 1, look: new THREE.Euler(0, 0, 0, 'YXZ') };
+    const fly = { on: false, keys: new Set(), fast: false, speed: Math.max(0.05, Math.min(50, Number(store.get('model.flyspeed')) || 1)), look: new THREE.Euler(0, 0, 0, 'YXZ') };
     const flyStep = elapsed => {
         if (!fly.on || !fly.keys.size) return false;
         const move = new THREE.Vector3();
@@ -2408,12 +2426,13 @@ async function showModel() {
         if (!fly.on || e.ctrlKey) return;
         e.preventDefault();
         fly.speed = Math.max(0.05, Math.min(50, fly.speed * (e.deltaY < 0 ? 1.25 : 0.8)));
+        store.set('model.flyspeed', String(fly.speed));   // as fast for the models that follow
         flash(`Flying speed × ${+fly.speed.toPrecision(2)}`);
     }, { passive: false });
-    // The view as it was left, for the next model (see closeModel).
-    const view = force => {
+    // Where the camera is, for the next model (see closeModel).
+    const view = () => {
         if (fly.on) controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(camera.position.distanceTo(controls.target) || radius));
-        return !several && (moved || force) ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;   // (a scene of several is not one model's view)
+        return several ? null : { position: camera.position.toArray(), target: controls.target.toArray() };   // (a scene of several is not one model's view)
     };
     // A texture with see-through parts makes its material see-through, which shows only once
     // the picture is there.
@@ -2462,12 +2481,12 @@ async function showModel() {
         wires,   // (see MODEL_MODES)
     };
     state.showSkeleton = store.get('model.skeleton') === '1';
-    state.showSkin = true;
+    state.showSkin = store.get('model.skin') !== '0' || !state.showSkeleton;   // (hidden only where a skeleton is shown in its place, see setModelMode)
     state.showGrid = (store.get('model.grid') || store.get('model.guides')) !== '0';
     state.showAxes = (store.get('model.axes') || store.get('model.guides')) !== '0';
     state.showNames = store.get('model.names') !== '0';
     if (clips.length) setModelClip(played && played.clip >= 0 && played.clip < clips.length ? played.clip : 0);
-    if (played && played.playing) setModelPlaying(true);
+    if (played ? played.playing : store.get('model.play') === '1') setModelPlaying(true, false);   // playing is chosen for all models that move
     setModelMode(store.get('model.mode') || 'textured', false);
     fit();
     const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
@@ -2543,6 +2562,7 @@ function setModelParts(skeleton, skin) {
     state.showSkeleton = skeleton;
     state.showSkin = skin;
     store.set('model.skeleton', skeleton ? '1' : '0');
+    store.set('model.skin', skin ? '1' : '0');
     setModelMode(state.modelMode, false);
 }
 
@@ -2558,8 +2578,9 @@ function setModelClip(index) {
     updateStatus();
 }
 
-function setModelPlaying(playing) {
+function setModelPlaying(playing, remember = true) {
     if (!model || !model.mixer) return;
+    if (remember) store.set('model.play', playing ? '1' : '0');
     model.playing = playing;
     model.draw();
     updateStatus();
@@ -3803,7 +3824,7 @@ async function load(msg) {
     const place = anew ? scrollPlace() : null;
     // What is known of the file as it is on screen: for when it cannot be shown anew, and stays (see render).
     const before = anew ? { sheets: state.sheets, text: state.text, textId: state.textId, encoding: state.encoding, eol: state.eol, size: state.size, tabled: state.tabled } : null;
-    if (!anew) Object.assign(state, { tabled: false, forceTable: false, tableTitle: '' });   // another file: shown as files of its kind are
+    if (!anew) Object.assign(state, { tabled: false, tableTitle: '' });   // another file: its first table
     stale = null;
     const id = state.id = msg.id;
     renders++;
@@ -3834,7 +3855,9 @@ async function load(msg) {
     anew = false;
     if (place && !kept) restoreScroll(place);
     watchFile(id, msg.stat, performance.now() - t0);
-    post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms`);
+    // (Of a model, also where the camera stands: it stays there from one model to the next, which the log can then show.)
+    const from = state.pane === 'model' && model ? ', seen from ' + model.camera.position.toArray().map(n => +n.toPrecision(4)).join(' ') : '';
+    post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms${from}`);
 }
 
 // Several files are selected in Total Commander's file list, all of them pictures or all of
@@ -3862,7 +3885,10 @@ async function select(msg) {
     post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms`);
 }
 
-function clear() {
+// The view was closed. keep: only for now, for a file that Total Commander shows itself, in a
+// Quick View that stays open (the plugin says so, see ListCloseWindow): the next file is still
+// looked at as the last one was.
+function clear(msg) {
     state.id = state.loadedId = 0;
     renders++;
     state.text = state.path = shownPath = '';
@@ -3870,8 +3896,10 @@ function clear() {
     showMessage('');
     // How the last picture and the last model were looked at ends with the view: the next one
     // begins afresh. (After the picture and the model are gone: they note it as they go.)
-    Object.assign(imageView, { zoom: 0, place: null });
-    modelView = null;
+    if (!(msg && msg.keep)) {
+        Object.assign(imageView, { zoom: 0, place: null });
+        modelView = null;
+    }
     const old = editor.session;
     editor.setSession(ace.createEditSession('', 'ace/mode/text'));
     old.destroy();
@@ -4023,7 +4051,7 @@ $('st-show').addEventListener('click', e => openMenu(e.currentTarget, () => !mod
     { label: `Grid (${model.gridStep})`, on: state.showGrid, stay: true, pick: () => setModelGuides(!state.showGrid, state.showAxes) },
     { label: 'Axes', on: state.showAxes, stay: true, pick: () => setModelGuides(state.showGrid, !state.showAxes) },
     ...(model.labels ? [{ label: 'Names', on: state.showNames, stay: true, pick: () => setModelNames(!state.showNames) }] : []),
-    ...(model.skeleton ? [{ label: 'Skeleton', on: state.showSkeleton, stay: true, pick: () => setModelParts(!state.showSkeleton, state.showSkin) }] : []),
+    ...(model.skeleton ? [{ label: 'Skeleton', on: state.showSkeleton, stay: true, pick: () => setModelParts(!state.showSkeleton, state.showSkin || state.showSkeleton) }] : []),   // without its skeleton, the skin at least
     ...(model.hasSkin ? [{ label: 'Skin', on: state.showSkin, stay: true, pick: () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin) }] : []),   // without its skin, the skeleton at least
 ]));
 // The models of a block file, with entries for all of them: side by side, or each in its place.
@@ -4032,7 +4060,6 @@ $('st-item').addEventListener('click', e => openMenu(e.currentTarget, () => {
     const choose = index => () => {
         if (index === blockPick.index) return;
         blockPick.index = index;
-        keepModelView = true;   // the camera stays where it is (Recenter brings the model into view)
         render();
     };
     return [...(model.allItems && model.items.length > 1 ? [

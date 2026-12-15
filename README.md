@@ -95,9 +95,10 @@ unless it looks like data. The table shows the file as it is written, whatever i
 
 A JSON file can be looked at in three ways, chosen in the status bar for all JSON files:
 **Table**, **Formatted** (its text set out in lines, foldable) and **Raw**. With Table chosen,
-a file that is mostly tables is shown as tables and any other as text; a click on Table shows
-the tables of any file (of one that has none: all its values, by their paths). What counts as
-a table:
+a file that is mostly tables is shown as tables and any other as text. Table chosen on a file
+that is not mostly tables shows that file as tables (one that has none: all its values, by
+their paths), and with it every JSON file from then on, until Formatted is chosen: no file has
+a view of its own. What counts as a table:
 
 - an array of objects: a row each, a column for every key that occurs, in the order of the file
 - an object whose values are objects with much the same keys: a row each, with its key in front
@@ -215,11 +216,16 @@ centimeters or millimeters), with the axes at the origin (x red, y green, z blue
 the top right corner, how the axes are turned (**Show** in the status bar switches the grid and
 the axes off, each by itself, and gives the grid step). Materials
 and textures are those the file names. An OBJ file finds its material libraries and their textures as they are named: relative to the file that names them, with `/` or `\`, with `..`, or as a whole path; one that is not there (a path from another machine, say) is looked for by its bare name next to the library and the model. Drag turns the model, the right
-mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms, Home brings back the first
-view (so does **Recenter** in the camera list). A view chosen by hand stays for the models
-looked at next, until Home is pressed or the view is closed: two versions of a model can be
-compared by going back and forth between them. No model keeps a view of its own. Choosing
-another model of a block file never moves the camera.
+mouse button (or Ctrl / Shift and drag) moves it, the wheel zooms.
+
+The camera stays from one model to the next, exactly: where it stands, where it looks and how
+far off it is, whether or not it was moved by hand and whatever the next model is like. Two
+versions of a model are compared by going back and forth between them; a model that is
+exported again stays as it is looked at; and a model that is twice as large looks twice as
+large. Only the first model of a view is given a view of its own (all of it, from the front
+right). Home, or **Recenter** in the camera list, gives that to the model at hand, and the
+models after it are then seen from there. It ends when Quick View or the Lister window is
+closed. No model keeps a view of its own.
 
 The camera list in the status bar (remembered) swaps **Orbit**, turning the model, for **Fly**, flying through it, which
 suits large scenes: W A S D or the arrow keys move, Q / E go down / up, dragging looks around,
@@ -373,15 +379,26 @@ and for bytes written in hexadecimal (`4d 5a 90`). What is found is marked in bo
 
 ## From one file to the next
 
-Nothing is kept per file: a file you come back to starts at its beginning, and is sized and
-drawn as all files of its kind are. What the status bar sets (how pictures are sized, how
-models are drawn, formatted or raw, word wrap, ...) is one setting for all files, and is
-remembered.
+Nothing is kept per file. No file has a zoom, a camera, a way of being drawn or any other
+setting of its own, and a file you come back to starts at its beginning. There is one set of
+settings for each kind of file, which every file of that kind is shown with and which is
+remembered:
 
-How you look at a picture or a 3D model, though, stays for the next one, so that two files can
-be compared by going back and forth between them: the zoom by hand and the place in a picture,
-the camera on a model. That lasts while Quick View or the Lister window stays open, or until
-you give it up: with a click on the percentage (Ctrl+0) for pictures, with Home for models.
+- pictures: how they are sized (Zoom, Fit, Fill) and the zoom, how an enlarged picture is
+  drawn, the checkerboard
+- 3D models: how they are drawn (Wire, Solid, ...), what is shown with them (grid, axes, names,
+  skeleton, skin), Orbit or Fly and the speed of flying, whether animations play
+- JSON: Table, Formatted or Raw; other text with two views: formatted or raw; word wrap; the
+  size of the text
+- folders: contents or extensions; sound and video: the volume, muted or not, Autoplay; and
+  so on for what else the status bar sets
+
+How you look at a picture or a 3D model stays for the next one as well, so that two files can
+be compared by going back and forth between them: the place in a picture and a zoom by hand
+(of a picture that is fitted or filled), and the camera on a model, exactly. That lasts while
+Quick View or the Lister window stays open (also over files of other kinds in between, and
+over one that Total Commander shows itself), or until you give it up: with a click on the
+percentage (Ctrl+0) for pictures, with Home for models.
 
 ## Several files at once
 
@@ -536,7 +553,8 @@ harness and checks that each is shown in the view meant for its kind (`test/expe
 files which are not what their extension says are declined, and that the page reported no
 script errors. `test/mtl-paths.sh` checks that OBJ models find their material libraries and
 textures however these are named. `test/views.sh` checks what stays from one file to the next
-(nothing per file; the zoom and place of a picture, the camera on a model, until the view is
+(nothing per file; the zoom and place of a picture; the camera on a model, exactly, also for a
+model of another size and one written anew; what is set on a model; until the view is
 closed) and that a file that changes while it is shown is shown anew, in place. `test/markdown.sh` checks what
 the Markdown preview makes of HTML written into a file (the cases are in
 `test/markdown-cases.js`: nothing may make what follows it disappear, and HTML that is closed

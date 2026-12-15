@@ -236,6 +236,7 @@ struct View {
     long long selected = 0;
     std::wstring chosen, pending;
     bool pinned = false;
+    bool resting = false;   // its window is closed for one file only, in a Quick View that stays open (see ListCloseWindow)
     int flags = 0;
     int loadId = 0;
     std::wstring error;        // why there is no WebView2; painted by the host window
@@ -1265,7 +1266,8 @@ void Park(const ViewPtr& v) {
     if (!v->ctrl || v->crashed || !G().cfg.keepWarm || G().spares.size() >= 2) return;
     v->ctrl->put_IsVisible(FALSE);
     v->ctrl->put_ParentWindow(G().park);
-    PostJson(*v, L"{\"type\":\"clear\"}");
+    PostJson(*v, v->resting ? L"{\"type\":\"clear\",\"keep\":true}" : L"{\"type\":\"clear\"}");   // (see ListCloseWindow)
+    v->resting = false;
     G().spares.push_back(v);
 }
 
@@ -2600,6 +2602,17 @@ EXPORT int __stdcall ListLoadNext(HWND parent, HWND listWin, char* file, int fla
 }
 
 EXPORT void __stdcall ListCloseWindow(HWND listWin) {
+    // Quick View closes the window also for a single file that Total Commander shows itself
+    // (one the plugin declines), and opens another for the file after it. The panel is still
+    // there then, which Total Commander says while it closes the window (when Quick View itself
+    // is closed, it says by then that there is none). The view is told, so that what stays from
+    // file to file (the place in a picture, the camera on a model) stays over such a file as well.
+    if (View* v = FindView(listWin)) {
+        const HWND tc = TotalCommander();
+        const HWND panel = tc && SendMessageW(tc, WM_USER + 50, 1027, 0) > 0 ? (HWND)SendMessageW(tc, WM_USER + 50, 1028, 0) : nullptr;
+        v->resting = panel && (panel == GetParent(listWin) || IsChild(panel, listWin));
+        if (v->resting) Log(L"the view rests while Total Commander shows a file itself");
+    }
     DestroyWindow(listWin);   // HostProc parks or closes the view on WM_DESTROY
 }
 
