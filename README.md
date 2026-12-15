@@ -1,8 +1,8 @@
 # TCViewer
 
 A lister plugin for [Total Commander](https://www.ghisler.com/) (64-bit) that previews nearly
-every file, and folders, in Lister (F3), in the Quick View panel (Ctrl+Q) and, for 3D models,
-in the thumbnail view: code and text the way Sublime Text shows them, Markdown, tables,
+every file, and folders, in Lister (F3), in the Quick View panel (Ctrl+Q) and, for pictures and
+3D models, in the thumbnail view: code and text the way Sublime Text shows them, Markdown, tables,
 pictures, sound, video, PDF and Office documents, fonts, 3D models, programs and archives.
 
 | | |
@@ -248,13 +248,17 @@ that happens to open it, and what is text is to be told from what is not at a gl
 
 **Thumbnails.** In Total Commander's thumbnail view a file gets a picture of what is in it where
 there is one: a 3D model on a clear ground, seen from its front, the side opposite to where the view starts from (with its
-materials and textures if it has any, in plain grey if not); a Photoshop file's flattened
+materials and textures if it has any, in plain grey if not), as near as shows all of it, so
+that it fills the thumbnail and nothing of it is cut off; a picture (PNG, JPEG, GIF, BMP, WebP,
+AVIF, TIFF, HEIC, JPEG XR) made smaller with every one of its pixels counted (Total Commander's
+own thumbnails leave out rows and columns, and with them a thin line at the edge of a
+picture), turned as a photo says it is to be, and never enlarged; a Photoshop file's flattened
 picture; an SVG file's drawing; and what Windows has (a frame of a video, the cover of a song,
 the first page of a PDF). Else it gets the icon of its kind from the table above, as large as
 Total Commander draws an icon where there is no thumbnail. The sheet of a text file is Windows'
 own picture of a file of no known kind; a text file there is no sign for has its extension
 written on it. Word and PowerPoint files show their document icon, like other Office files
-(Windows' thumbnail of them is a blank page). Images, fonts and programs keep what Total
+(Windows' thumbnail of them is a blank page). Icon files, fonts and programs keep what Total
 Commander shows for them. Total Commander keeps the thumbnails it once made: a file that still
 shows an old one gets the new one after *Re-load selected thumbnails* (`cm_ReloadSelThumbs`) or
 after clearing the thumbnail cache in its settings.
@@ -328,6 +332,40 @@ How you look at a picture or a 3D model, though, stays for the next one, so that
 be compared by going back and forth between them: the zoom by hand and the place in a picture,
 the camera on a model. That lasts while Quick View or the Lister window stays open, or until
 you give it up: with a click on the percentage (Ctrl+0) for pictures, with Home for models.
+
+## Several files at once
+
+Select several pictures in the file list while Quick View is open, and it shows all of them:
+as the tiles of a sheet, row after row, every picture with the same number of screen pixels to
+a pixel, so that they compare as they are. The sheet is sized as a single picture is, by the
+same setting: **Zoom** (100 %, or as zoomed with Ctrl and the wheel, or + and -), **Fit** (made
+smaller until all of it is in view) or **Fill** (as large as the view takes all of them). A
+sheet larger than the view is dragged or scrolled; a tile says its name and size when the
+pointer rests on it. The status bar counts the pictures, and gives their size if they all have
+the same.
+
+Select several 3D models, and they stand in one scene: side by side on the ground, in rows
+where that shows them larger in a view of that shape, each with its name over it (**Show** in
+the status bar switches the names off). The scene is turned, moved and drawn as a single model
+is. The models are as large to each other as their files say, where that can be told: all of
+them state their unit of length (they are brought to meters, if the units differ), or none
+does (their numbers are taken as they are). Where only some do (an STL beside a glTF, say),
+nothing says how the numbers of the ones compare with the meters of the others: every model is
+then brought to the same size, and the status bar says "not to scale". Animations do not play
+in such a scene.
+
+This is for selections that are all pictures or all models: up to 400 pictures or 24 models, of
+a larger selection the first. Any other selection (other kinds of file, a mix, folders, files
+in an archive or on a server) leaves Quick View to the file under the cursor, as ever:
+selecting files to copy them does not take the preview away. While a selection is shown,
+moving the cursor changes nothing; when it ends, the file under the cursor is back. Lister (F3)
+shows one file.
+
+Total Commander tells a lister plugin nothing about what is selected, so the plugin asks: Total
+Commander says where Quick View is and how many files are selected (`WM_USER+50`, see its
+history.txt), and its file lists answer what any list box answers (which lines are selected,
+and what they say). It looks four times a second while a view is open, and takes a change for
+one when it has seen it twice, so that not every step of a selection being made is shown.
 
 ## A file that changes
 
@@ -417,8 +455,10 @@ An HTML file is shown in a sandboxed frame, in which scripts do not run and whic
 the app. The plugin reads program and zip files with bounds checks, and asks `tar.exe` only to
 list.
 
-Thumbnails are drawn by a second, invisible WebView2 on a thread of its own, so that Total
-Commander's request can wait for the picture without anything else having to run meanwhile.
+Thumbnails of pictures are made by Windows' imaging component, on the thread that asks. Those
+of 3D models and Photoshop files are drawn by a second, invisible WebView2 on a thread of its
+own, so that Total Commander's request can wait for the picture without anything else having
+to run meanwhile.
 
 ## Build
 
@@ -450,7 +490,15 @@ textures however these are named. `test/views.sh` checks what stays from one fil
 closed) and that a file that changes while it is shown is shown anew, in place. `test/markdown.sh` checks what
 the Markdown preview makes of HTML written into a file (the cases are in
 `test/markdown-cases.js`: nothing may make what follows it disappear, and HTML that is closed
-must go on working), and that a long file is shown to its last line.
+must go on working), and that a long file is shown to its last line. `test/thumbs.sh` checks
+the thumbnails (the harness's `thumb` action asks for one and says what is in it): that the
+outermost pixels of a picture are the edges of its thumbnail, that a small picture is not
+enlarged and a photo is turned, and that a model is inside with all of it and fills the
+thumbnail in one direction. `test/selection.sh` checks the view of several files at once (the
+harness's `select` action says what is selected, in place of Total Commander's file list): the
+tiles of the sheet, all as large to each other as they are and none over another, fitting and
+zooming, a picture that is added or cannot be read, the models of a scene and their names, and
+the file under the cursor coming back when the selection ends.
 
 Two tests use the real Total Commander, each in an instance of its own that is closed again
 at the end. Your own configuration is only read:
@@ -460,8 +508,13 @@ at the end. Your own configuration is only read:
 - `test/tc-quickview.sh walk` opens the Quick View panel, moves the cursor over folders and the
   files of `test/samples` and checks that the plugin showed exactly those it has a
   view for. Without `walk` it runs the actions given and takes screenshots (`test/tcdrive.cpp`:
-  crops, pixel colours, the window tree, and `settle` / `lister`, which time how long a file
-  takes to appear in Quick View or in a Lister window). This instance runs on a copy of your
+  crops, pixel colours, the window tree, `panel`, which prints what Total Commander says about
+  its file lists and their selection, and `settle` / `lister`, which time how long a file
+  takes to appear in Quick View or in a Lister window). A selection is tried with it like
+  this, with nothing but pictures (or nothing but models) in the folder it shows (3302 is
+  `cm_SelectAllFiles`, 524 `cm_ClearAll`):
+  `rm -rf build/tc/files; TCV_FILES="test/samples/images/*.png" test/tc-quickview.sh wait:2500 cmd:3302 wait:2000 "shot:@B\selection.png" cmd:524 wait:1000`.
+  This instance runs on a copy of your
   configuration (`test/tc-config.sh`), so that it looks like your Total Commander; in the copy
   every reference to the real configuration folder is rewritten to the copy, and the script
   refuses to start if one is left.

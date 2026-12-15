@@ -67,13 +67,15 @@ const state = {
     text: '', encoding: '', eol: '', size: 0,
     raw: false,      // show the raw text of a kind that has a formatted view
     wrap: false,
-    pane: '',        // editor | preview | table | image | folder | media | document | office | font | model | program | archive | binary | material | message
+    pane: '',        // editor | preview | table | image | tiles | folder | media | document | office | font | model | program | archive | binary | material | message
     sheets: null,    // of a spreadsheet: [{ name, rows }], and the one shown
     sheet: 0,
     autoplay: false,
     modelMode: '',   // how a 3D model is drawn: wire | solid | textured | lit
     showSkeleton: false, showSkin: true,   // of a rigged 3D model
     showGrid: true, showAxes: true,   // the ground grid of the 3D view; its axes (at the origin and in the corner)
+    showNames: true,   // of several models shown at once: their names over them
+    selection: null,   // the files selected in Total Commander's list, where they are shown at once: { files: [{ path, size, modified }], total, models }
     binaryAll: false,   // the dump of a binary file goes over all of it, not just its first 16 KB
     image: null,     // the picture in the image pane: { width, height, transparent }
     zoom: 1, checker: true, shownZoom: 1,
@@ -641,33 +643,13 @@ function hasTransparency(picture, width, height) {
 }
 
 async function showImage() {
-    const turn = renders;
-    const local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
-    let picture, width, height, details = [], info = null;
-    if (PHOTOSHOP.test(state.ext)) {
-        await loadScript('vendor/ag-psd/bundle.js');
-        const response = await fetch('/file/' + local, { cache: 'no-store' });
-        if (!response.ok) throw new Error('cannot read the file');
-        const data = await response.arrayBuffer();
-        if (turn !== renders) return;
-        const psd = agPsd.readPsd(data, { skipLayerImageData: true, skipThumbnail: true });
-        if (!psd.canvas) throw new Error('the file contains no flattened image');
-        picture = psd.canvas;
-        [width, height] = [picture.width, picture.height];
-        details = [`${PHOTOSHOP_MODES[psd.colorMode] || 'Mode ' + psd.colorMode} ${psd.bitsPerChannel}-bit`,
-            psd.children ? plural(countLayers(psd.children), 'layer') : ''];
-    } else {
-        picture = new Image();
-        picture.src = (CODEC_IMAGES.test(state.ext) ? '/png/' : '/file/') + local;
-        [info] = await Promise.all([
-            fetch('/info/' + local).then(response => response.ok ? response.json() : null).catch(() => null),
-            picture.decode(),   // fails for a file that is not what its extension says
-        ]);
-        [width, height] = [picture.naturalWidth, picture.naturalHeight];
-        if (info) details = [colorFormat(info), info.frames > 1 ? plural(info.frames, state.ext === 'ico' ? 'size' : 'frame') : '',
-            info.dpi && info.dpi !== 96 && /^(png|jpe?g|jfif|tiff?|bmp)$/.test(state.ext) ? info.dpi + ' dpi' : ''];   // where the file states one
-        else if (state.ext === 'svg') details = ['vector'];
-    }
+    const turn = renders, local = fileUrl(state.path).slice('/file/'.length) + '?' + state.id;
+    const [{ picture, width, height, psd }, info] = await Promise.all([loadPicture(state.path, state.ext, state.id),
+        PHOTOSHOP.test(state.ext) ? null : fetch('/info/' + local).then(response => response.ok ? response.json() : null).catch(() => null)]);
+    const details = psd ? [`${PHOTOSHOP_MODES[psd.colorMode] || 'Mode ' + psd.colorMode} ${psd.bitsPerChannel}-bit`, psd.children ? plural(countLayers(psd.children), 'layer') : ''] :
+        info ? [colorFormat(info), info.frames > 1 ? plural(info.frames, state.ext === 'ico' ? 'size' : 'frame') : '',
+            info.dpi && info.dpi !== 96 && /^(png|jpe?g|jfif|tiff?|bmp)$/.test(state.ext) ? info.dpi + ' dpi' : ''] :   // where the file states one
+        state.ext === 'svg' ? ['vector'] : [];
     if (turn !== renders) return;
     // The picture that is on screen, shown anew (it changed): it stays as it is being looked at.
     const box = $('image');
@@ -733,6 +715,7 @@ function placeImage(kept) {
 // Sizes the picture. 100 % is one image pixel per screen pixel, whatever the display scaling;
 // "fit" shrinks a picture that is larger than the view (and leaves a smaller one alone).
 function layoutImage() {
+    if (state.pane === 'tiles') return layoutTiles();   // several pictures: their sheet
     const picture = $('picture'), box = $('image'), dpr = window.devicePixelRatio || 1;
     if (!state.image) return;
     const { width, height } = state.image;
@@ -752,6 +735,7 @@ function layoutImage() {
 // step: +1 / -1 for the next zoom level, 0 for 100 %. The point (x, y) of the picture stays where
 // it is (the mouse pointer when zooming with the wheel, else the middle of the view).
 function zoomImage(step, x, y) {
+    if (state.pane === 'tiles') return zoomTiles(step, x, y);
     const picture = $('picture'), box = $('image');
     if (!state.image) return;
     const current = state.shownZoom || 1;
@@ -782,6 +766,7 @@ function setScale(scale) {
     }
     layoutImage();
     if (state.image) placeImage();
+    if (state.pane === 'tiles') $('tiles').scrollTo(0, 0);
 }
 
 // Back to the sizing chosen: in Zoom to 100 % (about the middle of the view); a fitted or filled
@@ -852,6 +837,199 @@ function setChecker(checker) {
         layoutImage();
         if (carried && state.scale === 'zoom') imageView.place = imagePlace();
     });
+}
+
+// --- several pictures at once: a sheet ------------------------------------------
+
+// Where several pictures are selected in Total Commander's file list (the plugin says so, see
+// `select`), Quick View shows them all: as the tiles of a sheet, row after row from the top
+// left, every one with the same number of screen pixels to a pixel, so that they compare as
+// they are. How they are sized is the setting of all pictures: Zoom (100 %, or as zoomed by
+// hand), Fit (smaller, if the sheet does not fit the view) or Fill (as large as the view takes
+// all of them).
+let tiles = null;   // the sheet on screen: { items: [{ key, path, name, ext, element, width, height, transparent, missing }], soon }
+const TILE_GAP = 2;   // device pixels between the tiles
+const OPAQUE_IMAGES = /^(jpe?g|jfif)$/;   // formats that have no transparency
+
+function closeTiles() {
+    if (!tiles) return;
+    cancelAnimationFrame(tiles.soon);
+    $('tiles').replaceChildren();
+    tiles = null;
+}
+
+// A picture file, ready to be shown: an <img>, or for a Photoshop file the canvas its reader
+// drew on (and what the reader found, `psd`). Fails for a file that is not what its name says.
+// decoded: it can be drawn at once. Without, it is there once it has been read, and is decoded
+// when it is drawn, for the size it is drawn in (of many large photos shown small, that is
+// much less work and memory).
+async function loadPicture(path, ext, stamp, decoded = true) {
+    const local = fileUrl(path).slice('/file/'.length) + '?' + stamp;
+    if (PHOTOSHOP.test(ext)) {
+        await loadScript('vendor/ag-psd/bundle.js');
+        const response = await fetch('/file/' + local, { cache: 'no-store' });
+        if (!response.ok) throw new Error('cannot read the file');
+        const psd = agPsd.readPsd(await response.arrayBuffer(), { skipLayerImageData: true, skipThumbnail: true });
+        if (!psd.canvas) throw new Error('the file contains no flattened image');
+        return { picture: psd.canvas, width: psd.canvas.width, height: psd.canvas.height, psd };
+    }
+    const picture = new Image();
+    const read = decoded ? null : new Promise((resolve, reject) => Object.assign(picture, { decoding: 'async', onload: resolve, onerror: () => reject(new Error('cannot read the picture')) }));
+    picture.src = (CODEC_IMAGES.test(ext) ? '/png/' : '/file/') + local;
+    await (read || picture.decode());   // fails for a file that is not what its extension says
+    return { picture, width: picture.naturalWidth, height: picture.naturalHeight };
+}
+
+async function showTiles(files) {
+    const turn = renders, id = state.id, box = $('tiles'), fresh = !tiles;
+    // Files are selected one after the other: the pictures that are on the sheet already stay as they are.
+    const before = new Map((tiles ? tiles.items : []).map(item => [item.key, item]));
+    const items = files.map(file => {
+        const name = file.path.slice(file.path.lastIndexOf('\\') + 1), key = `${file.path}|${file.size}|${file.modified}`, kept = before.get(key);
+        return kept && (kept.width || kept.missing) ? kept : { key, path: file.path, name, ext: extensionOf(name), width: 0, height: 0, transparent: false, missing: false,
+            element: Object.assign(document.createElement('div'), { className: 'tile waiting', title: name }) };
+    });
+    const more = state.selection.total > files.length ? `the first ${files.length} of ${plural(state.selection.total, 'selected picture')}` : plural(files.length, 'picture');
+    state.info = more;
+    show('tiles');
+    if (fresh) {   // a new sheet is sized as all pictures are; one that changes stays as it is looked at
+        state.zoom = Number(store.get('image.zoom')) || 1;
+        state.scale = store.get('image.scale') || (store.get('image.fit') === '1' || hostFit ? 'fit' : 'zoom');
+        state.scaleChosen = state.scale;
+    }
+    state.checker = store.get('image.checker') !== '0';
+    state.smooth = SMOOTH_NAMES[store.get('image.smooth')] ? store.get('image.smooth') : 'auto';
+    if (tiles) cancelAnimationFrame(tiles.soon);
+    tiles = { items, soon: 0 };
+    box.replaceChildren(...items.map(item => item.element));
+    layoutTiles();
+    if (fresh) box.scrollTo(0, 0);
+    // The pictures, a few at a time, in their order. The sheet is laid out anew as they arrive
+    // (not once for each: once before it is next drawn).
+    const waiting = items.filter(item => !item.width && !item.missing);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(6, waiting.length) }, async () => {
+        while (next < waiting.length && turn === renders) {
+            const item = waiting[next++], opaque = OPAQUE_IMAGES.test(item.ext);
+            try {
+                const { picture, width, height } = await loadPicture(item.path, item.ext, id, !opaque);
+                if (turn !== renders) return;
+                if (!width || !height) throw new Error('nothing to show');
+                Object.assign(picture, { className: 'tile', title: `${item.name}\n${width} × ${height} px`, draggable: false });
+                item.element.replaceWith(picture);
+                Object.assign(item, { element: picture, width, height, transparent: !opaque && hasTransparency(picture, width, height) });
+            } catch {
+                if (turn !== renders) return;
+                item.missing = true;
+                Object.assign(item.element, { className: 'tile missing', textContent: item.name, title: item.name + '\ncannot be shown' });
+            }
+            if (tiles && tiles.items === items && !tiles.soon) tiles.soon = requestAnimationFrame(() => {
+                if (!tiles || tiles.items !== items) return;
+                tiles.soon = 0;
+                layoutTiles();
+            });
+        }
+    }));
+    if (turn !== renders || !tiles || tiles.items !== items) return;
+    const shown = items.filter(item => item.width), missing = items.length - shown.length;
+    const alike = shown.length > 1 && shown.every(item => item.width === shown[0].width && item.height === shown[0].height);
+    state.info = [more, alike ? `each ${shown[0].width} × ${shown[0].height} px` : '', missing ? `${missing} cannot be shown` : ''].filter(Boolean).join(', ');
+    layoutTiles();
+}
+
+// Lays the sheet out: the tiles in rows, all with the same zoom, each on whole device pixels.
+// For Fit and Fill the zoom is the largest at which the whole sheet is in view.
+function layoutTiles() {
+    const box = $('tiles'), dpr = window.devicePixelRatio || 1;
+    if (!tiles) return;
+    const items = tiles.items, wide = Math.floor(box.offsetWidth * dpr) - 1, tall = Math.floor(box.offsetHeight * dpr) - 1;
+    if (wide < 1 || tall < 1) return;   // not on screen
+    // A picture that is not there yet (or cannot be shown) takes the room of the first one that is.
+    const known = items.find(item => item.width) || { width: 96, height: 64 };
+    const sizeAt = (item, zoom) => [Math.max(1, Math.floor((item.width || known.width) * zoom)), Math.max(1, Math.floor((item.height || known.height) * zoom))];
+    // The rows at a zoom, in a view of so many device pixels across: a tile that does not fit
+    // the row begins the next. Says how wide and how high the sheet gets; `put` is handed the place of each tile.
+    const flow = (zoom, across, put) => {
+        let x = 0, y = 0, row = 0, right = 0;
+        for (const item of items) {
+            const [w, h] = sizeAt(item, zoom);
+            if (x && x + w > across) [x, y, row] = [0, y + row + TILE_GAP, 0];
+            if (put) put(item, x, y, w, h);
+            right = Math.max(right, x + w);
+            x += w + TILE_GAP;
+            row = Math.max(row, h);
+        }
+        return [right, y + row];
+    };
+    const fits = zoom => { const [w, h] = flow(zoom, wide); return w <= wide && h <= tall; };
+    let zoom = state.zoom, across = wide;
+    if (state.scale !== 'zoom') {
+        // More zoom never lets more of them into a row. But less zoom does not always take less
+        // height (a tall tile that comes to stand beside low ones makes their row tall): so the
+        // zooms are tried from the largest that could do downwards, a hundredth less each time,
+        // and the first that fits is then made as large as still fits.
+        let area = 0, most = Infinity;
+        for (const item of items) {
+            const [w, h] = sizeAt(item, 1);
+            area += w * h;
+            most = Math.min(most, wide / w, tall / h);
+        }
+        most = Math.min(most, Math.sqrt(wide * tall / area), state.scale === 'fit' ? 1 : Infinity);   // fitting never enlarges
+        let low = most;
+        for (let tries = 0; tries < 1500 && !fits(low); tries++) low /= 1.01;
+        for (let high = Math.min(most, low * 1.01), tries = 0; tries < 12 && high > low; tries++) {
+            const middle = (low + high) / 2;
+            if (fits(middle)) low = middle; else high = middle;
+        }
+        zoom = low;
+    } else if (flow(zoom, wide)[1] > tall) {   // it will be scrolled: the rows end where the scrollbar begins
+        box.style.overflowY = 'scroll';
+        across = Math.floor(box.clientWidth * dpr) - 1;
+        box.style.overflowY = '';
+    }
+    state.shownZoom = zoom;
+    const pixels = zoom > 1 && (state.smooth === 'nearest' || (state.smooth === 'auto' && zoom >= 2)) ? 'pixelated' : '';
+    flow(zoom, across, (item, x, y, w, h) => {
+        Object.assign(item.element.style, { left: x / dpr + 'px', top: y / dpr + 'px', width: w / dpr + 'px', height: h / dpr + 'px', imageRendering: pixels });
+        item.element.classList.toggle('checker', state.checker && item.transparent);
+    });
+    box.classList.toggle('pannable', box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight);
+    updateStatus();
+}
+
+// As zoomImage, for the sheet: the tile under the pointer (or in the middle of the view) stays
+// where it is, wherever its row comes to lie.
+function zoomTiles(step, x, y) {
+    const box = $('tiles'), current = state.shownZoom || 1;
+    const next = step === 0 ? 1 : step > 0 ? ZOOM_STEPS.find(z => z > current * 1.001) : ZOOM_STEPS.findLast(z => z < current * 0.999);
+    if (!tiles || !next) return;
+    const view = box.getBoundingClientRect();
+    if (x == null) [x, y] = [view.left + box.clientWidth / 2, view.top + box.clientHeight / 2];
+    const under = document.elementFromPoint(x, y), tile = under && under.closest('#tiles .tile'), before = tile && tile.getBoundingClientRect();
+    const down = (box.scrollTop + y - view.top) / Math.max(1, box.scrollHeight);   // between two tiles: how far down the sheet
+    state.scale = 'zoom';
+    state.zoom = next;
+    if (state.scaleChosen === 'zoom') store.set('image.zoom', String(next));   // (see zoomImage)
+    layoutTiles();
+    if (!tile) return box.scrollTo(box.scrollLeft, down * box.scrollHeight - (y - view.top));
+    const after = tile.getBoundingClientRect();
+    box.scrollBy(after.left + (x - before.left) / before.width * after.width - x, after.top + (y - before.top) / before.height * after.height - y);
+}
+
+// Dragging moves a sheet that is larger than the view.
+{
+    const box = $('tiles');
+    box.addEventListener('pointerdown', e => {
+        const view = box.getBoundingClientRect();
+        if (e.button !== 0 || e.clientX - view.left >= box.clientWidth || e.clientY - view.top >= box.clientHeight) return;   // not on a scrollbar
+        box.setPointerCapture(e.pointerId);
+        box.classList.add('panning');
+    });
+    box.addEventListener('pointermove', e => {
+        if (box.hasPointerCapture(e.pointerId)) box.scrollBy(-e.movementX, -e.movementY);
+    });
+    for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => box.classList.remove('panning'));
+    window.addEventListener('resize', () => { if (state.pane === 'tiles') layoutTiles(); });
 }
 
 // --- folders -----------------------------------------------------------------
@@ -1611,6 +1789,98 @@ async function loadModel(path, ext, stamp, current = () => true) {
 // Where the camera stands for the first view: to the front right, a little above, as far away
 // as it takes for a sphere of this radius to be in a picture of this shape.
 const MODEL_VIEW = [0.9, 0.55, 1];
+
+// Hands `each` the points a model reaches to, in the scene's coordinates: every vertex (where
+// it is, with the model's skeleton as it stands) if there are not too many, else the corners
+// of the boxes around its meshes, which is quicker and reaches a little further.
+function modelPoints(THREE, object, each) {
+    const point = new THREE.Vector3(), matrix = new THREE.Matrix4();
+    let vertices = 0;
+    object.updateWorldMatrix(true, true);
+    object.traverseVisible(node => {
+        const position = node.geometry && node.geometry.attributes.position;
+        if (position) vertices += node.isInstancedMesh ? 8 * node.count : position.count;
+        if (node.isSkinnedMesh && node.skeleton) node.skeleton.update();
+    });
+    const corners = (box, placed) => {
+        if (!box || box.isEmpty()) return;
+        for (let corner = 0; corner < 8; corner++) each(point.set(corner & 1 ? box.max.x : box.min.x, corner & 2 ? box.max.y : box.min.y, corner & 4 ? box.max.z : box.min.z).applyMatrix4(placed));
+    };
+    object.traverseVisible(node => {
+        const geometry = node.geometry, position = geometry && geometry.attributes.position;
+        if (!position) return;
+        if (node.isInstancedMesh || vertices > 400000) {
+            if (node.isSkinnedMesh) node.computeBoundingBox();
+            else if (!geometry.boundingBox) geometry.computeBoundingBox();
+            const box = node.isSkinnedMesh ? node.boundingBox : geometry.boundingBox;
+            if (!node.isInstancedMesh) return corners(box, node.matrixWorld);
+            for (let instance = 0; instance < node.count; instance++) {
+                node.getMatrixAt(instance, matrix);
+                corners(box, matrix.premultiply(node.matrixWorld));
+            }
+        } else {
+            for (let index = 0; index < position.count; index++) {
+                node.getVertexPosition ? node.getVertexPosition(index, point) : point.fromBufferAttribute(position, index);
+                each(point.applyMatrix4(node.matrixWorld));
+            }
+        }
+    });
+}
+
+// Puts the camera where all of a model is in the picture and fills it: looking from the side
+// `from` points to (seen from the model), as near as it can be with nothing cut off, and with
+// a little room around (`room`: the part of the picture the model may take). False if the
+// model has no points to go by.
+function fitModel(THREE, camera, object, from, room = 0.94) {
+    const forward = from.clone().normalize().negate(), right = new THREE.Vector3().crossVectors(forward, camera.up).normalize(), up = new THREE.Vector3().crossVectors(right, forward);
+    const high = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * room, wide = high * camera.aspect;   // how far the picture reaches at distance 1, up and to the side
+    // A point (x, y, z in the camera's directions) is in the picture of a camera at (cx, cy, cz)
+    // if |x - cx| <= (z - cz) * wide, and the like upwards. That holds for all points with cz
+    // up to (min(x + z * wide) - max(x - z * wide)) / (2 * wide), and with cx halfway between the two.
+    let left = -Infinity, rightmost = Infinity, low = -Infinity, top = Infinity, nearest = Infinity, farthest = -Infinity;
+    const xs = [], ys = [], zs = [];
+    modelPoints(THREE, object, point => {
+        const x = point.dot(right), y = point.dot(up), z = point.dot(forward);
+        xs.push(x);
+        ys.push(y);
+        zs.push(z);
+        left = Math.max(left, x - z * wide);
+        rightmost = Math.min(rightmost, x + z * wide);
+        low = Math.max(low, y - z * high);
+        top = Math.min(top, y + z * high);
+        nearest = Math.min(nearest, z);
+        farthest = Math.max(farthest, z);
+    });
+    if (!isFinite(nearest)) return false;
+    const back = Math.min((rightmost - left) / (2 * wide), (top - low) / (2 * high));
+    // One of the two directions decides how near the camera can be; in the other there is room
+    // left (the camera can be anywhere from..to). There it is put so that the model has as much
+    // room on both sides of the picture: which is not the middle of from..to, as what is far
+    // away is smaller in the picture. Found in a few steps, each from the two outermost points.
+    const middle = (at, from, to) => {
+        let c = (from + to) / 2;
+        for (let tries = 0; tries < 6 && to > from; tries++) {
+            let most = -Infinity, least = Infinity, mostAt = 0, leastAt = 0;
+            for (let i = 0; i < at.length; i++) {
+                const side = (at[i] - c) / Math.max(zs[i] - back, 1e-12);
+                if (side > most) [most, mostAt] = [side, i];
+                if (side < least) [least, leastAt] = [side, i];
+            }
+            const far = Math.max(zs[mostAt] - back, 1e-12), near = Math.max(zs[leastAt] - back, 1e-12);
+            const next = Math.min(to, Math.max(from, (at[mostAt] * near + at[leastAt] * far) / (far + near)));
+            if (Math.abs(next - c) <= 1e-6 * (to - from)) break;
+            c = next;
+        }
+        return c;
+    };
+    camera.position.copy(right).multiplyScalar(middle(xs, left + back * wide, rightmost - back * wide)).addScaledVector(up, middle(ys, low + back * high, top - back * high)).addScaledVector(forward, back);
+    camera.lookAt(camera.position.clone().add(forward));
+    camera.far = Math.max((farthest - back) * 2, 1e-6);
+    camera.near = Math.max((nearest - back) / 2, camera.far / 100000);
+    camera.updateProjectionMatrix();
+    return true;
+}
+
 function frameModel(THREE, camera, center, radius, back = false) {
     const half = THREE.MathUtils.degToRad(camera.fov) / 2, narrow = Math.min(half, Math.atan(Math.tan(half) * camera.aspect));
     const from = new THREE.Vector3(...MODEL_VIEW).normalize();
@@ -1649,9 +1919,10 @@ async function modelThumbnail(path, ext, width, height) {
         lamp.position.set(0.25, 0.35, 1);
         camera.add(lamp);
         scene.add(object, camera, new THREE.AmbientLight(0xffffff, hasMaterials ? 0.1 : 0.5));
-        // From the other side than the view starts from: that is the side a model faces. (A sphere
-        // is a generous measure: closer fills the picture better.)
-        frameModel(THREE, camera, center, radius * 0.74, true);
+        // From the other side than the view starts from: that is the side a model faces. As near
+        // as shows all of it: nothing is cut off, and the picture is filled.
+        const [x, y, z] = MODEL_VIEW;
+        if (!fitModel(THREE, camera, object, new THREE.Vector3(-x, y, -z))) frameModel(THREE, camera, center, radius, true);
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
         renderer.render(scene, camera);
@@ -1669,6 +1940,104 @@ async function modelThumbnail(path, ext, width, height) {
     }
 }
 
+// Several models in one scene: those selected in Total Commander's file list (see `select`),
+// standing on the ground side by side from left to right, in rows from the back to the front
+// where that shows them larger, each with its name over it (see showModel). Hands over what loadModel
+// does for one model, and `names`: [{ name, at }], `at` being the point over each model, and
+// `leveled`: they are not as large to each other as they are.
+async function loadModels(files, stamp, current) {
+    const loaded = [], failed = [];
+    for (const file of files) {   // one after the other: each may be large
+        const name = file.path.slice(file.path.lastIndexOf('\\') + 1);
+        try {
+            loaded.push({ name, ext: extensionOf(name), ...(await loadModel(file.path, extensionOf(name), stamp, current)) });
+        } catch (e) {
+            if (!current()) throw e;
+            failed.push(name);
+            post('log:' + name + ': ' + (e && e.message || e));
+        }
+    }
+    if (!loaded.length) throw new Error('none of the models can be read');
+    const THREE = loaded[0].THREE, object = new THREE.Group(), box = new THREE.Box3(), names = [];
+    const counts = { meshes: 0, triangles: 0, vertices: 0, lights: 0, surfaces: 0, bones: 0 };
+    const first = loaded[0], same = key => loaded.every(one => one.convention[key] === first.convention[key]);
+    // How large they are to each other is as their files say, where that can be told: all of
+    // them state their unit of length (they are brought to meters, if the units differ), or
+    // none does (their numbers are taken as they are). Where only some do, nothing says how
+    // the numbers of the others compare (a thousand may be millimeters, or meters): then every
+    // model is brought to the same size, so that all of them can be seen.
+    const unitOf = one => one.convention.stated && UNIT_METERS[one.convention.unit] ? one.convention.unit : '';
+    const stated = loaded.filter(unitOf).length, alike = loaded.every(one => unitOf(one) === unitOf(first)), leveled = stated > 0 && stated < loaded.length;
+    for (const one of loaded) {
+        const extent = one.box.getSize(new THREE.Vector3());
+        const scale = leveled ? 1 / Math.max(extent.x, extent.y, extent.z, 1e-9) : alike ? 1 : UNIT_METERS[unitOf(one)];
+        one.holder = new THREE.Group();
+        one.holder.add(one.object);
+        one.holder.scale.setScalar(scale);
+        one.bounds = one.box.clone();   // (the box is about the model as it stands, turned upright)
+        one.bounds.min.multiplyScalar(scale);
+        one.bounds.max.multiplyScalar(scale);
+        one.size = one.bounds.getSize(new THREE.Vector3());
+        for (const key of Object.keys(counts)) counts[key] += one.counts[key];
+    }
+    // They stand in rows, the first at the back. Between two of a row there is a quarter of
+    // what a model of middling size takes; a row stands as far behind the next as it takes for
+    // that one not to hide it, seen from where the view begins.
+    const extents = loaded.map(one => Math.max(one.size.x, one.size.z)).sort((a, b) => a - b), gap = Math.max(0.25 * extents[extents.length >> 1], 1e-6);
+    const from = new THREE.Vector3(...MODEL_VIEW).normalize(), right = new THREE.Vector3(from.z, 0, -from.x).normalize(), up = new THREE.Vector3().crossVectors(from, right);
+    const arrange = across => {   // where each stands, with so many in a row: [{ one, at }]
+        const places = [];
+        let z = 0;
+        for (let start = 0; start < loaded.length; start += across) {
+            const row = loaded.slice(start, start + across), deep = Math.max(...row.map(one => one.size.z)), tall = Math.max(...row.map(one => one.size.y));
+            if (start) z += Math.max(gap, tall * from.z / from.y);   // (what is so high hides the ground behind it so far)
+            let x = 0;
+            for (const one of row) {
+                // Its left side where the one before ends, its underside on the ground, its middle on the line of the row.
+                places.push({ one, at: new THREE.Vector3(x - one.bounds.min.x, -one.bounds.min.y, z + deep / 2 - (one.bounds.min.z + one.bounds.max.z) / 2) });
+                x += one.size.x + gap;
+            }
+            z += deep;
+        }
+        return places;
+    };
+    // How many stand in a row is what shows them largest in a view of the shape of this one,
+    // seen from where the view begins: every number is tried.
+    const view = $('main'), shape = view.clientWidth / Math.max(1, view.clientHeight) || 1, corner = new THREE.Vector3();
+    const sizeOf = places => {   // the part of the view's height that a length of 1 takes
+        let left = Infinity, rightmost = -Infinity, low = Infinity, top = -Infinity;
+        for (const { one, at } of places) for (let i = 0; i < 8; i++) {
+            corner.set(i & 1 ? one.bounds.max.x : one.bounds.min.x, i & 2 ? one.bounds.max.y : one.bounds.min.y, i & 4 ? one.bounds.max.z : one.bounds.min.z).add(at);
+            const x = corner.dot(right), y = corner.dot(up);
+            [left, rightmost, low, top] = [Math.min(left, x), Math.max(rightmost, x), Math.min(low, y), Math.max(top, y)];
+        }
+        return Math.min(shape / (rightmost - left), 1 / (top - low));
+    };
+    let places = arrange(loaded.length);
+    for (let across = loaded.length - 1; across >= 1; across--) {
+        const other = arrange(across);
+        if (sizeOf(other) > sizeOf(places) * 1.02) places = other;   // (a little larger is not worth more rows)
+    }
+    const plain = loaded.every(one => one.ext === first.ext);   // all of one format: the names go without it
+    for (const { one, at } of places) {
+        one.holder.position.copy(at);
+        const placed = one.bounds.clone().translate(at);
+        box.union(placed);
+        names.push({ name: plain ? one.name.slice(0, one.name.lastIndexOf('.')) : one.name, at: new THREE.Vector3((placed.min.x + placed.max.x) / 2, placed.max.y, (placed.min.z + placed.max.z) / 2) });
+        object.add(one.holder);
+    }
+    object.updateMatrixWorld(true);
+    return {
+        THREE, addon: first.addon, object, names, failed, several: loaded.length, leveled,
+        manager: { set onLoad(run) { for (const one of loaded) one.manager.onLoad = run; } },   // textures of any of them, arriving later
+        hasMaterials: loaded.some(one => one.hasMaterials), clips: [],   // they stand still
+        // The axes are those of the files where they all agree.
+        convention: { up: same('up') ? first.convention.up : 'Y', handed: same('handed') ? first.convention.handed : 'right',
+            unit: leveled ? '' : alike ? unitOf(first) : 'm', stated: loaded.every(one => one.convention.stated) },
+        counts, box, blocks: null, settled: () => loaded.every(one => one.settled()),
+    };
+}
+
 // A model is shown over a ground grid, with the axes at the origin and, in the corner, how
 // they are turned. It can be turned (drag), moved (right button, or Ctrl / Shift and drag)
 // and zoomed (wheel); Home brings back the first view. A view chosen by hand is kept for the
@@ -1676,7 +2045,8 @@ async function modelThumbnail(path, ext, width, height) {
 async function showModel() {
     const turn = renders, ext = state.ext;
     closeMenu();
-    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks } = await loadModel(state.path, ext, state.id, () => turn === renders);
+    const { THREE, addon, object, manager, hasMaterials, clips, convention, counts, box, blocks, names, failed, several, leveled } = state.kind === 'selection' ?
+        await loadModels(state.selection.files, state.id, () => turn === renders) : await loadModel(state.path, ext, state.id, () => turn === renders);
     const [{ OrbitControls }, { RoomEnvironment }] = await Promise.all([addon('controls/OrbitControls'), addon('environments/RoomEnvironment')]);
     if (turn !== renders) return;
     // The directions of the file's x, y and z axes on screen.
@@ -1747,12 +2117,15 @@ async function showModel() {
     // What is wrong with a file of the block formats, over the corner of the view (it is shown as far as it can be read).
     const problems = blocks && blocks.problems.length ? Object.assign(document.createElement('div'), { className: 'md-problems',
         textContent: [...blocks.problems.slice(0, 8), blocks.problems.length > 8 ? `… and ${blocks.problems.length - 8} more` : ''].filter(Boolean).join('\n') }) : null;
-    $('model').replaceChildren(renderer.domElement, ...(problems ? [problems] : []));
+    // The names of several models: signs over the picture, each kept over its model (see paint).
+    const labels = names ? Object.assign(document.createElement('div'), { className: 'md-names' }) : null;
+    if (labels) labels.append(...names.map(one => one.element = Object.assign(document.createElement('div'), { textContent: one.name })));
+    $('model').replaceChildren(renderer.domElement, ...(labels ? [labels] : []), ...(problems ? [problems] : []));
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(center);
     // Drawn when something changed (the view, the window, a texture that arrived), and all the
     // time only while an animation plays.
-    const mixer = clips.length ? new THREE.AnimationMixer(object) : null, clock = new THREE.Clock();
+    const mixer = clips.length ? new THREE.AnimationMixer(object) : null, clock = new THREE.Clock(), spot = new THREE.Vector3();
     let pending = 0, moved = false;
     const paint = () => {
         pending = 0;
@@ -1764,6 +2137,13 @@ async function showModel() {
         renderer.setViewport(0, 0, width, height);
         renderer.clear();
         renderer.render(scene, camera);
+        // The names, each over its model where that is on screen now, the nearer ones over the farther.
+        if (labels && state.showNames) for (const one of names) {
+            const at = spot.copy(one.at).project(camera), seen = at.z > -1 && at.z < 1;
+            one.element.hidden = !seen;
+            if (seen) Object.assign(one.element.style, { zIndex: Math.round((1 - at.z) * 1e6),
+                transform: `translate(${Math.round((at.x + 1) / 2 * width)}px, ${Math.round((1 - at.y) / 2 * height) - 5}px) translate(-50%, -100%)` });
+        }
         // The axes in the top right corner, seen from where the camera looks at the model.
         if (state.showAxes) {
             compassCamera.position.copy(camera.position).sub(controls.target).normalize().multiplyScalar(4);
@@ -1783,13 +2163,19 @@ async function showModel() {
         camera.updateProjectionMatrix();
         if (!moved) {   // until the model has been turned by hand, keep all of it in view
             controls.target.copy(center);
-            frameModel(THREE, camera, center, radius);
+            // Several models are brought as near as shows all of them, with room for their names.
+            if (several && fitModel(THREE, camera, object, new THREE.Vector3(...MODEL_VIEW), 0.86)) {
+                const ahead = camera.getWorldDirection(new THREE.Vector3());   // turning goes about the point straight ahead, as far away as their middle
+                controls.target.copy(camera.position).addScaledVector(ahead, Math.max(center.clone().sub(camera.position).dot(ahead), radius * 0.1));
+                Object.assign(camera, { near: radius / 100, far: radius * 400 });
+                camera.updateProjectionMatrix();
+            } else frameModel(THREE, camera, center, radius);
             controls.update();
             controls.saveState();   // what Home goes back to
             // A view chosen by hand on the model before: the very same here. Only for a model of
             // another order of size (the same scene in centimetres, say) it is scaled to fit.
             const far = modelView && new THREE.Vector3().fromArray(modelView.target).multiplyScalar(radius / modelView.radius > 0.5 && radius / modelView.radius < 2 ? 1 : radius / modelView.radius).distanceTo(center) > radius * 8;
-            if (modelView && (modelView.exact || !far)) {   // (a model that lies elsewhere altogether gets its own first view)
+            if (modelView && !several && (modelView.exact || !far)) {   // (a model that lies elsewhere altogether gets its own first view)
                 const ratio = radius / modelView.radius, scale = modelView.exact || (ratio > 0.5 && ratio < 2) ? 1 : ratio;
                 modelView.exact = false;
                 controls.target.fromArray(modelView.target).multiplyScalar(scale);
@@ -1854,7 +2240,7 @@ async function showModel() {
     // The view as it was left, for the next model (see closeModel).
     const view = force => {
         if (fly.on) controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(camera.position.distanceTo(controls.target) || radius));
-        return moved || force ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;
+        return !several && (moved || force) ? { position: camera.position.toArray(), target: controls.target.toArray(), radius } : null;   // (a scene of several is not one model's view)
     };
     // A texture with see-through parts makes its material see-through, which shows only once
     // the picture is there.
@@ -1874,7 +2260,7 @@ async function showModel() {
     if (skeleton) scene.add(skeleton);
     model = {
         THREE, renderer, scene, compass, camera, controls, draw, observer, environment, lamp, fill, root: object, mixer, clips, clip: -1, action: null, playing: false,
-        skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view,
+        skeleton, hasSkin: counts.bones > 0 && counts.surfaces > 0, grid, axes: origin, view, labels,
         gridStep: meter ? '1 m' : '1' + (convention.stated && convention.unit ? ' ' + convention.unit : ' unit'),   // from line to line of the grid
         home: () => { moved = false; modelView = null; fit(); fly.look.setFromQuaternion(camera.quaternion, 'YXZ'); moved = fly.on; },
         setFly, flying: () => fly.on,
@@ -1888,13 +2274,14 @@ async function showModel() {
         },
         items: blocks ? blocks.items : [], allItems: ext === 'blocks',
         wire: new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, transparent: true, opacity: 0.55 }),   // a pixel wide is as thin as lines get; fainter, they look finer
-        solid: Object.assign(modelSolid(THREE), { side: ext === 'step' || ext === 'stp' ? THREE.DoubleSide : THREE.FrontSide }),
+        solid: Object.assign(modelSolid(THREE), { side: (several ? state.selection.files.some(file => /^(step|stp)$/.test(extensionOf(file.path))) : ext === 'step' || ext === 'stp') ? THREE.DoubleSide : THREE.FrontSide }),
         modes: counts.surfaces ? ['wire', 'solid', ...(hasMaterials ? ['textured'] : []), ...(counts.lights ? ['lit'] : [])] : [],
     };
     state.showSkeleton = store.get('model.skeleton') === '1';
     state.showSkin = true;
     state.showGrid = (store.get('model.grid') || store.get('model.guides')) !== '0';
     state.showAxes = (store.get('model.axes') || store.get('model.guides')) !== '0';
+    state.showNames = store.get('model.names') !== '0';
     if (clips.length) setModelClip(played && played.clip >= 0 && played.clip < clips.length ? played.clip : 0);
     if (played && played.playing) setModelPlaying(true);
     setModelMode(store.get('model.mode') || 'textured', false);
@@ -1902,9 +2289,11 @@ async function showModel() {
     const round = n => +n.toPrecision(3), unit = convention.stated && convention.unit ? ' ' + convention.unit : '';
     const duration = clips.length ? Math.max(...clips.map(clip => clip.duration)) : 0;
     if (store.get('model.fly') === '1') setFly(true);
-    state.info = [blocks ? blocks.summary : plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
+    const models = !several ? '' : (state.selection.total > several ? `the first ${several} of ${plural(state.selection.total, 'selected model')}` : plural(several, 'model')) +
+        (leveled ? ' (not to scale)' : '') + (failed.length ? `, ${failed.length} cannot be read` : '');
+    state.info = [models, blocks ? blocks.summary : plural(counts.meshes, 'object'), counts.triangles && plural(Math.round(counts.triangles), 'triangle'), plural(counts.vertices, 'vertex').replace('vertexs', 'vertices'),
         counts.lights && plural(counts.lights, 'light'), counts.bones && plural(counts.bones, 'bone'), clips.length && `${plural(clips.length, 'animation')} (${+duration.toFixed(2)} s)`,
-        `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,
+        !several && `${round(size.x)} × ${round(size.y)} × ${round(size.z)}${unit}`,   // (of several, that would be the room they take side by side)
         convention.stated && convention.handed === 'left' && 'left-handed'].filter(Boolean).join(', ');   // which axis is up shows in the corner
 }
 
@@ -1932,6 +2321,7 @@ function setModelMode(wanted, remember = true) {
     if (model.skeleton) model.skeleton.visible = state.showSkeleton;
     model.grid.visible = state.showGrid;
     model.axes.visible = state.showAxes;
+    if (model.labels) model.labels.hidden = !state.showNames;
     model.draw();
     updateStatus();
 }
@@ -1942,6 +2332,13 @@ function setModelGuides(grid, axes) {
     state.showAxes = axes;
     store.set('model.grid', grid ? '1' : '0');
     store.set('model.axes', axes ? '1' : '0');
+    setModelMode(state.modelMode, false);
+}
+
+// The names over several models shown at once can be switched off.
+function setModelNames(names) {
+    state.showNames = names;
+    store.set('model.names', names ? '1' : '0');
     setModelMode(state.modelMode, false);
 }
 
@@ -2999,7 +3396,7 @@ function formatJson(src) {
 function show(pane) {
     if (state.pane === 'image') keepImageView();   // while the picture is still there to be asked
     state.pane = pane;
-    for (const id of ['editor', 'preview', 'table', 'image', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material', 'message']) $(id).hidden = id !== pane;
+    for (const id of ['editor', 'preview', 'table', 'image', 'tiles', 'folder', 'media', 'document', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material', 'message']) $(id).hidden = id !== pane;
     if (pane !== 'material') closeMaterial();
     if (pane !== 'binary') closeBinary();
     if (pane !== 'model') closeModel();
@@ -3010,11 +3407,12 @@ function show(pane) {
     if (pane !== 'table') closeTable();
     if (pane !== 'preview') $('article').innerHTML = '';
     if (pane !== 'image') closeImage();
+    if (pane !== 'tiles') closeTiles();
     if (pane !== 'folder') closeFolder();
     if (pane !== 'media') closeMedia();
     if (pane !== 'document') closeDocument();
     if (pane === 'editor') editor.focus();
-    if (['preview', 'image', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material'].includes(pane)) $(pane).focus({ preventScroll: true });
+    if (['preview', 'image', 'tiles', 'folder', 'media', 'office', 'font', 'model', 'program', 'archive', 'binary', 'material'].includes(pane)) $(pane).focus({ preventScroll: true });
     lastPercent = -1;
 }
 
@@ -3060,7 +3458,9 @@ async function render() {
         if (turn === renders) await showEditor(state.text, mode);
     };
     try {
-        if (state.kind === 'folder') {
+        if (state.kind === 'selection') {
+            await (state.selection.models ? showModel() : showTiles(state.selection.files));
+        } else if (state.kind === 'folder') {
             await showFolder();
         } else if (state.kind === 'audio' || state.kind === 'video') {
             await showMedia();
@@ -3097,7 +3497,7 @@ async function render() {
         // A file that changed and cannot be shown as what it is now is perhaps still being written:
         // what is on screen of it stays, until it changes again (see watchFile, and load).
         if (anew && state.pane !== 'message') return 'kept';
-        const text = hasRawView() || !(state.kind in FORMATTED || ['folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive', 'binary'].includes(state.kind));
+        const text = hasRawView() || !(state.kind in FORMATTED || ['selection', 'folder', 'audio', 'video', 'still', 'pdf', 'office', 'sheets', 'font', 'program', 'archive', 'binary'].includes(state.kind));
         await (text ? asText() : Promise.reject()).catch(() => {
             if (turn === renders) showMessage('Cannot show ' + state.name);
         });
@@ -3236,6 +3636,31 @@ async function load(msg) {
     post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms`);
 }
 
+// Several files are selected in Total Commander's file list, all of them pictures or all of
+// them 3D models (the plugin sees to that, and says so in place of the file under the cursor):
+// they are shown at once, the pictures as a sheet (see showTiles), the models side by side in
+// one scene (see loadModels). Nothing of it is watched or kept.
+async function select(msg) {
+    anew = false;
+    stale = null;
+    shownPath = '';
+    const id = state.id = msg.id;
+    renders++;
+    if (stepWorker) stepWorker.terminate();   // a model still being read is not waited for
+    stepWorker = null;
+    const t0 = performance.now();
+    const models = msg.files.every(file => kindOf(extensionOf(file.path)) === 'model');
+    Object.assign(state, {
+        path: '', ext: '', kind: 'selection', name: plural(msg.files.length, models ? 'model' : 'picture'), size: msg.files.reduce((sum, file) => sum + file.size, 0),
+        text: '', encoding: '', eol: '', textId: 0, sheets: null, raw: false, selection: { files: msg.files, total: msg.total, models },
+    });
+    hostFit = msg.fit;
+    await render();
+    if (id !== state.id) return;
+    state.loadedId = id;
+    post(`log:#${id} ${state.name} shown in ${Math.round(performance.now() - t0)} ms`);
+}
+
 function clear() {
     state.id = state.loadedId = 0;
     renders++;
@@ -3262,6 +3687,7 @@ const formatSize = n => n < 1024 ? `${n} bytes` : n < 2 ** 20 ? `${(n / 1024).to
 function updateStatus() {
     const file = state.id && state.pane !== 'message';
     const image = file && state.pane === 'image' && state.image;
+    const sheet = file && state.pane === 'tiles' && tiles;   // several pictures at once
     $('st-info').textContent = file ? [state.info, formatSize(state.size)].filter(Boolean).join(', ') : '';
     $('st-view').hidden = !(file && hasRawView());
     $('st-formatted').textContent = FORMATTED[state.kind] || '';
@@ -3269,11 +3695,11 @@ function updateStatus() {
     $('st-raw').classList.toggle('on', state.raw);
     $('st-wrap').hidden = state.pane !== 'editor';
     $('st-wrap').classList.toggle('on', state.wrap);
-    $('st-checker').hidden = !(image && state.image.transparent);
+    $('st-checker').hidden = !((image && state.image.transparent) || (sheet && tiles.items.some(item => item.transparent)));
     $('st-checker').classList.toggle('on', state.checker);
-    $('st-scale').hidden = $('st-zoom').hidden = !image;
+    $('st-scale').hidden = $('st-zoom').hidden = !(image || sheet);
     $('st-scale').textContent = SCALE_NAMES[state.scaleChosen];
-    $('st-smooth').hidden = !(image && state.ext !== 'svg');   // a vector picture has no pixels to enlarge
+    $('st-smooth').hidden = !((image && state.ext !== 'svg') || sheet);   // a vector picture has no pixels to enlarge
     $('st-smooth').textContent = SMOOTH_NAMES[state.smooth];
     $('st-folder').hidden = !(file && state.pane === 'folder');
     $('st-folder').textContent = FOLDER_VIEWS[state.folderBy];
@@ -3301,7 +3727,7 @@ function updateStatus() {
     $('st-enc').textContent = file ? state.encoding : '';
     $('st-eol').textContent = file ? state.eol : '';
     const mode = state.kind === 'json' ? modelist.modesByName.json : modelist.modesByName[MODE_BY_EXT[state.ext]] || modelist.getModeForPath(state.name);
-    $('st-lang').textContent = !file ? '' : state.pane === 'folder' ? 'Folder' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
+    $('st-lang').textContent = !file ? '' : state.kind === 'selection' ? (state.selection.models ? 'Models' : 'Pictures') : state.pane === 'folder' ? 'Folder' : image ? IMAGE_FORMATS[state.ext] || state.ext.toUpperCase() :
         state.pane === 'media' ? MEDIA_FORMATS[state.ext] || state.ext.toUpperCase() : state.pane === 'document' ? (state.kind === 'pdf' ? 'PDF' : 'HTML') :
         state.pane === 'font' ? state.fontFormat : OFFICE_FORMATS[state.ext] ? OFFICE_FORMATS[state.ext] :
         state.pane === 'model' ? MODEL_FORMATS[state.ext] : state.pane === 'program' ? state.programKind :
@@ -3393,6 +3819,7 @@ $('st-fly').addEventListener('click', e => openMenu(e.currentTarget, () => !mode
 $('st-show').addEventListener('click', e => openMenu(e.currentTarget, () => !model ? [] : [
     { label: `Grid (${model.gridStep})`, on: state.showGrid, stay: true, pick: () => setModelGuides(!state.showGrid, state.showAxes) },
     { label: 'Axes', on: state.showAxes, stay: true, pick: () => setModelGuides(state.showGrid, !state.showAxes) },
+    ...(model.labels ? [{ label: 'Names', on: state.showNames, stay: true, pick: () => setModelNames(!state.showNames) }] : []),
     ...(model.skeleton ? [{ label: 'Skeleton', on: state.showSkeleton, stay: true, pick: () => setModelParts(!state.showSkeleton, state.showSkin) }] : []),
     ...(model.hasSkin ? [{ label: 'Skin', on: state.showSkin, stay: true, pick: () => setModelParts(state.showSkeleton || state.showSkin, !state.showSkin) }] : []),   // without its skin, the skeleton at least
 ]));
@@ -3417,7 +3844,7 @@ $('st-zoom').addEventListener('click', homeImage);
 // --- scrolling, searching, copying (Lister commands) -------------------------
 
 // The element that scrolls in the current pane (the editor scrolls by itself).
-const scroller = () => ['preview', 'image', 'office', 'font', 'media', 'program', 'binary', 'material'].includes(state.pane) ? $(state.pane) :
+const scroller = () => ['preview', 'image', 'tiles', 'office', 'font', 'media', 'program', 'binary', 'material'].includes(state.pane) ? $(state.pane) :
     ['table', 'folder', 'archive'].includes(state.pane) ? $(state.pane).querySelector('.tabulator-tableholder') : null;
 
 function reportPercent() {
@@ -3514,7 +3941,7 @@ window.addEventListener('keydown', e => {
     if (state.pane === 'model' && model && !e.ctrlKey && model.flyKey(key, true, e.shiftKey)) return done();   // flying: W A S D, Q, E, arrows
     if (state.pane === 'model' && model && key === 'home') return model.home(), done();   // back to the first view
     if (state.pane === 'model' && model && model.mixer && key === ' ' && !e.ctrlKey) return setModelPlaying(!model.playing), done();
-    const image = state.pane === 'image';   // there, zooming is about the picture, and + and - need no Ctrl
+    const image = state.pane === 'image' || state.pane === 'tiles';   // there, zooming is about the picture, and + and - need no Ctrl
     if ((e.ctrlKey || image) && (key === '=' || key === '+')) return (image ? zoomImage(1) : zoom(1)), done();
     if ((e.ctrlKey || image) && key === '-') return (image ? zoomImage(-1) : zoom(-1)), done();
     if (e.ctrlKey && key === '0') return (image ? homeImage() : zoom(0)), done();
@@ -3541,7 +3968,7 @@ window.addEventListener('wheel', e => {
     }
     if (!e.ctrlKey) return;
     e.preventDefault();
-    if (state.pane === 'image') zoomImage(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
+    if (state.pane === 'image' || state.pane === 'tiles') zoomImage(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
     else zoom(e.deltaY < 0 ? 1 : -1);
 }, { capture: true, passive: false });
 
@@ -3556,12 +3983,13 @@ const handlers = {
         applyFont();
     },
     load,
+    select,
     thumbnail,
     clear,
     error(msg) { state.id = state.loadedId = 0; renders++; showMessage(msg.text); updateStatus(); },
     params(msg) {   // Lister options changed (W toggles word wrap, F fit to window)
         if (msg.wrap !== hostWrap) setWrap(hostWrap = msg.wrap);
-        if (msg.fit !== hostFit && (hostFit = msg.fit, state.pane === 'image')) setScale(msg.fit ? 'fit' : 'zoom');
+        if (msg.fit !== hostFit && (hostFit = msg.fit, state.pane === 'image' || state.pane === 'tiles')) setScale(msg.fit ? 'fit' : 'zoom');
     },
     search,
     copy() { const text = selectedText(); if (text) post('copy:' + text); },
@@ -3570,7 +3998,7 @@ const handlers = {
     percent(msg) { setPercent(msg.value); },
 };
 
-window.tcv = { state, editor, modeForFile, markdownHtml, markdownAnchors, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; } };   // for the test harness and the dev tools
+window.tcv = { state, editor, modeForFile, markdownHtml, markdownAnchors, modelThumbnail, iconFile, fileMasks, FILE_ICONS, FILE_SIGNS, get table() { return table; }, get model() { return model; }, get tiles() { return tiles; } };   // for the test harness and the dev tools
 if (webview) {
     webview.addEventListener('message', e => handlers[e.data.type] && handlers[e.data.type](e.data));
     post('ready');

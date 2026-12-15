@@ -107,6 +107,16 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #picture { flex: none; user-select: none; -webkit-user-drag: none; }
 #picture.checker, #im-sharp.checker { background: repeating-conic-gradient(#fff 0 25%, #ccc 0 50%) 0 0 / 16px 16px; }
 
+/* --- several pictures at once: a sheet of tiles, from the top left, row after row; each
+   is put in its place by layoutTiles in app.js --------------------------------------- */
+#tiles { overflow: auto; outline: none; }
+#tiles.pannable { cursor: grab; }
+#tiles.panning { cursor: grabbing; }
+#tiles .tile { position: absolute; user-select: none; -webkit-user-drag: none; }
+#tiles .tile.checker { background: repeating-conic-gradient(#fff 0 25%, #ccc 0 50%) 0 0 / 16px 16px; }
+#tiles .tile.waiting, #tiles .tile.missing { box-sizing: border-box; background: var(--panel); }
+#tiles .tile.missing { padding: 3px 5px; overflow: hidden; color: var(--dim); font: 8pt "Segoe UI", system-ui, sans-serif; overflow-wrap: anywhere; }
+
 /* --- folder view: a summary, and below it the folder's children (Tabulator) ------------ */
 #folder { display: flex; flex-direction: column; outline: none; font: 9pt "Segoe UI", system-ui, sans-serif; }
 #fd-head { flex: none; padding: 14px 18px 12px; }
@@ -287,6 +297,10 @@ body { display: flex; flex-direction: column; font: 12px "Segoe UI", system-ui, 
 #model.flying { cursor: crosshair; }
 #model .md-problems { position: absolute; left: 10px; top: 8px; max-width: 70%; padding: 6px 10px; border-radius: 4px; background: rgba(40, 20, 20, .82); color: #ffb4a8;
   font: 9pt "Segoe UI", system-ui, sans-serif; white-space: pre-wrap; user-select: text; pointer-events: none; }
+/* The names of several models shown at once: each is kept over its model (see showModel in app.js). */
+#model .md-names { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+#model .md-names div { position: absolute; left: 0; top: 0; max-width: 200px; padding: 1px 6px 2px; border-radius: 3px; background: rgba(24, 24, 24, .72); color: #eee;
+  font: 9pt "Segoe UI", system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; will-change: transform; }
 #status #st-item { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 /* The list of a block file's models, opening upwards from its button in the status bar. */
 #st-menu { position: fixed; z-index: 20; box-sizing: border-box; max-width: 60vw; max-height: 60vh; overflow-y: auto; padding: 3px 0; background: var(--status-bg); color: var(--status-fg);

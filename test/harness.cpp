@@ -20,9 +20,12 @@
 //   focus                print the class of the focused window
 //   cdp:<method>         DevTools protocol method, e.g. Page.crash
 //   detect               print the detect string
+//   select:<file>|<file>...   say that these files are selected (none: that nothing is)
+//   thumb:<file>,<w>,<h>      the thumbnail of a file (ListGetPreviewBitmapW): its size, the colours at its edges, and what of it is drawn on
 #include <windows.h>
 #include <gdiplus.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -34,6 +37,8 @@ typedef int(__stdcall* ListSendCommandFn)(HWND, int, int);
 typedef int(__stdcall* ListSearchTextWFn)(HWND, WCHAR*, int);
 typedef void(__stdcall* ListGetDetectStringFn)(char*, int);
 typedef int(__stdcall* TcvDebugEvalFn)(HWND, const wchar_t*, void(__stdcall*)(const wchar_t*));
+typedef int(__stdcall* TcvDebugSelectFn)(HWND, const wchar_t*);
+typedef HBITMAP(__stdcall* ListGetPreviewBitmapWFn)(WCHAR*, int, int, char*, int);
 
 static HMODULE g_plugin;
 static HWND g_frame, g_list, g_other;
@@ -198,6 +203,43 @@ static void Run(const std::wstring& action) {
         GetGUIThreadInfo(GetCurrentThreadId(), &info);
         if (info.hwndFocus) GetClassNameW(info.hwndFocus, cls, 128);
         Print(std::wstring(L"  focus: ") + cls + (info.hwndFocus == g_list ? L" (plugin window)" : info.hwndFocus == g_other ? L" (other control)" : L""));
+    } else if (name == L"select") {
+        int r = g_list ? Fn<TcvDebugSelectFn>("TcvDebugSelect")(g_list, arg.c_str()) : -1;
+        Print(L"  result " + std::to_wstring(r));
+    } else if (name == L"thumb") {
+        // thumb:<file>,<w>,<h>: the last two commas divide (a file name may have commas)
+        const size_t second = arg.rfind(L','), first = second == std::wstring::npos ? second : arg.rfind(L',', second - 1);
+        std::wstring file = arg.substr(0, first);
+        const int w = first == std::wstring::npos ? 128 : _wtoi(arg.c_str() + first + 1), h = second == std::wstring::npos ? 128 : _wtoi(arg.c_str() + second + 1);
+        HBITMAP bitmap = Fn<ListGetPreviewBitmapWFn>("ListGetPreviewBitmapW")(file.data(), w, h, nullptr, 0);
+        BITMAP about = {};
+        if (!bitmap || !GetObjectW(bitmap, sizeof(about), &about)) {
+            Print(L"  no thumbnail");
+        } else {
+            BITMAPINFO info = {};
+            info.bmiHeader.biSize = sizeof(info.bmiHeader);
+            info.bmiHeader.biWidth = about.bmWidth;
+            info.bmiHeader.biHeight = -about.bmHeight;   // top down
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            std::vector<DWORD> pixels((size_t)about.bmWidth * about.bmHeight);
+            HDC dc = GetDC(nullptr);
+            GetDIBits(dc, bitmap, 0, about.bmHeight, pixels.data(), &info, DIB_RGB_COLORS);
+            ReleaseDC(nullptr, dc);
+            const int tw = about.bmWidth, th = about.bmHeight;
+            auto at = [&](int x, int y) { return pixels[(size_t)y * tw + x]; };
+            // What is drawn on: the box around all pixels that are not clear.
+            int left = tw, top = th, right = -1, bottom = -1;
+            for (int y = 0; y < th; y++)
+                for (int x = 0; x < tw; x++)
+                    if (at(x, y) >> 24) left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+            wchar_t text[400];
+            swprintf(text, 400, L"  thumb %dx%d; edges top %08x right %08x bottom %08x left %08x; corners %08x %08x %08x %08x; drawn on %d,%d to %d,%d", tw, th,
+                     (unsigned)at(tw / 2, 0), (unsigned)at(tw - 1, th / 2), (unsigned)at(tw / 2, th - 1), (unsigned)at(0, th / 2), (unsigned)at(0, 0), (unsigned)at(tw - 1, 0),
+                     (unsigned)at(tw - 1, th - 1), (unsigned)at(0, th - 1), left, top, right, bottom);
+            Print(text);
+            DeleteObject(bitmap);
+        }
     } else if (name == L"detect") {
         char buf[2048] = "";
         Fn<ListGetDetectStringFn>("ListGetDetectString")(buf, sizeof(buf));

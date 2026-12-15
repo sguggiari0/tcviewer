@@ -228,6 +228,14 @@ struct View {
     bool binary = false;       // `file` is of no kind the plugin knows: shown as what it is, bytes
     ULONGLONG size = 0;        // of `file`, in bytes
     Stamp stamp;               // what the page is told `file` is like: it has the file watched from then on
+    // The files selected in Total Commander's list, where they are shown all at once in place of
+    // `file` (see FindSelection); how many are selected in all; what the selection was like when it
+    // was last taken (`chosen`) and when it was last looked at (`pending`); and whether the test
+    // harness set it (then Total Commander is not asked).
+    std::vector<std::wstring> selection;
+    long long selected = 0;
+    std::wstring chosen, pending;
+    bool pinned = false;
     int flags = 0;
     int loadId = 0;
     std::wstring error;        // why there is no WebView2; painted by the host window
@@ -1118,6 +1126,16 @@ void FinishJob(Job* job) {
 
 // `direct`: answer only what can be answered at once (the thumbnail thread, which has no
 // use for the rest).
+// Whether a request is about one of the selected files that a view shows at once, or lists the folder they are in.
+bool Chosen(const View& v, const Target& target) {
+    for (const std::wstring& one : v.selection) {
+        const size_t folder = one.find_last_of(L'\\');
+        if (!_wcsicmp(one.c_str(), target.path.c_str())) return true;
+        if (target.route == L"list" && folder != std::wstring::npos && target.path.size() == folder + 1 && !_wcsnicmp(one.c_str(), target.path.c_str(), folder + 1)) return true;
+    }
+    return false;
+}
+
 void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direct = false) {
     ComPtr<ICoreWebView2WebResourceRequest> request;
     LPWSTR uri = nullptr;
@@ -1143,7 +1161,7 @@ void Serve(View& v, ICoreWebView2WebResourceRequestedEventArgs* args, bool direc
         const size_t folder = v.file.find_last_of(L'\\');
         const bool beside = target.route == L"list" && folder != std::wstring::npos && folder + 1 < v.file.size() && target.path.size() == folder + 1 &&
                             _wcsnicmp(target.path.c_str(), v.file.c_str(), folder + 1) == 0;
-        if (!below && !beside && _wcsicmp(target.path.c_str(), v.file.c_str()) != 0) return Respond(v.env.Get(), args, nullptr, L"");
+        if (!below && !beside && _wcsicmp(target.path.c_str(), v.file.c_str()) != 0 && !Chosen(v, target)) return Respond(v.env.Get(), args, nullptr, L"");
     }
     const bool quick = target.route == L"app" || target.route == L"file" || target.route == L"head" || target.route == L"stat" ||
                        target.route == L"range";
@@ -1240,6 +1258,10 @@ void Park(const ViewPtr& v) {
     v->host = nullptr;
     ++*v->epoch;
     v->file.clear();
+    v->selection.clear();
+    v->chosen.clear();
+    v->pending.clear();
+    v->pinned = false;
     if (!v->ctrl || v->crashed || !G().cfg.keepWarm || G().spares.size() >= 2) return;
     v->ctrl->put_IsVisible(FALSE);
     v->ctrl->put_ParentWindow(G().park);
@@ -1267,6 +1289,7 @@ void SetBackground(View& v) {
 
 bool IsOtherVideo(const wchar_t* path);
 void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool binary, const Stamp& stamp);
+void SendShown(View& v);
 
 void OnMessage(const ViewPtr& v, const std::wstring& msg) {
     size_t colon = msg.find(L':');
@@ -1276,7 +1299,7 @@ void OnMessage(const ViewPtr& v, const std::wstring& msg) {
         v->ready = true;
         SendInit(*v);
         SendSize(*v);
-        SendLoad(*v);
+        SendShown(*v);
     } else if (cmd == L"key") {
         // A key the page has no use for: hand it to Total Commander, which subclasses
         // the plugin window to catch its hotkeys (N, P, 1-8, Esc, F7, Tab, ...).
@@ -1501,6 +1524,9 @@ void CreateWebView(const ViewPtr& v) {
 // another is started in the background. Opening a file then never waits for a start, also when
 // several views are in use (Quick View and a Lister window, say).
 const UINT_PTR kWarmTimer = 1;
+const UINT_PTR kSelectTimer = 2;   // to look at what is selected in Total Commander (see UpdateSelections)
+void UpdateSelections();
+std::wstring g_answer;             // what Total Commander answered last (see AskTotalCommander)
 void WarmUp() {
     Globals& g = G();
     if (!g.cfg.keepWarm || !g.spares.empty() || g.warming || !g.env) return;
@@ -1531,8 +1557,18 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (hwnd == G().park && wp == kWarmTimer) {
             KillTimer(hwnd, wp);
             WarmUp();
+        } else if (hwnd == G().park && wp == kSelectTimer) {
+            UpdateSelections();
         }
         return 0;
+    case WM_COPYDATA:   // Total Commander's answer to a question (see AskTotalCommander)
+        if (hwnd == G().park && lp) {
+            const COPYDATASTRUCT* data = (const COPYDATASTRUCT*)lp;
+            if (data->dwData == 'R' + 256 * 'W' && data->lpData) g_answer.assign((const wchar_t*)data->lpData, data->cbData / sizeof(wchar_t));
+            while (!g_answer.empty() && !g_answer.back()) g_answer.pop_back();
+            return 1;
+        }
+        break;
     case WM_JOB_DONE:
         FinishJob((Job*)lp);
         return 0;
@@ -1774,25 +1810,212 @@ bool MapDrive(View& v, wchar_t letter) {
     return true;
 }
 
+// --- several files selected in Total Commander ---------------------------------------
+
+// In Quick View, a selection of several pictures, or of several 3D models, is shown all at once
+// (the page lays pictures out as a sheet, and stands models side by side) in place of the file
+// under the cursor. A lister plugin is told nothing of what is selected, so Total Commander is
+// asked: it says where Quick View is and how many items are selected (WM_USER+50, see its
+// history.txt), and its file lists answer as list boxes do: which lines are selected, and what
+// they say (the name first, then the other columns, with tabs between them unless set otherwise).
+// Any other selection (other kinds of file, a mix, folders) leaves the view to the file under
+// the cursor: selecting files to copy them must not take the preview away.
+
+bool IsModel(const wchar_t* path);
+bool IsPicture(const wchar_t* path) {
+    return HasExtension(path, {L".png", L".apng", L".jpg", L".jpeg", L".jfif", L".gif", L".bmp", L".ico", L".webp", L".avif", L".svg", L".tif", L".tiff",
+                               L".heic", L".heif", L".jxr", L".wdp", L".psd", L".psb"});
+}
+const size_t kMaxPictures = 400, kMaxModels = 24;   // how many are shown at once (of a larger selection: the first)
+
+// Total Commander's main window, if this is Total Commander (the views live on its thread).
+HWND TotalCommander() {
+    static HWND main = nullptr;
+    if (main && IsWindow(main)) return main;
+    main = nullptr;
+    EnumThreadWindows(G().thread, [](HWND hwnd, LPARAM out) -> BOOL {
+        wchar_t name[32] = L"";
+        GetClassNameW(hwnd, name, ARRAYSIZE(name));
+        if (wcscmp(name, L"TTOTAL_CMD")) return TRUE;
+        *(HWND*)out = hwnd;
+        return FALSE;
+    }, (LPARAM)&main);
+    return main;
+}
+
+// What Total Commander answers to a question put with WM_COPYDATA ("LP": the path of the left
+// list, "RP": of the right one). The answer comes as a WM_COPYDATA of its own to the window
+// that is named (see HostProc), while the question is still being asked.
+std::wstring AskTotalCommander(HWND tc, const char* what) {
+    g_answer.clear();
+    COPYDATASTRUCT data = {'G' + 256 * 'W', (DWORD)strlen(what), (void*)what};
+    SendMessageW(tc, WM_COPYDATA, (WPARAM)G().park, (LPARAM)&data);
+    return g_answer;
+}
+
+// The name a line of a file list stands for: its first column; or, where the columns are not
+// told apart by tabs, as much of the beginning of the line as names something in the folder.
+std::wstring NameInLine(const std::wstring& folder, const std::wstring& line) {
+    auto there = [&](const std::wstring& name) { return !name.empty() && GetFileAttributesW(Openable(folder + name).c_str()) != INVALID_FILE_ATTRIBUTES; };
+    const size_t end = line.find_first_of(L"\t\r\n");
+    const std::wstring first = line.substr(0, end);
+    const std::wstring second = end == std::wstring::npos ? L"" : line.substr(end + 1, line.find_first_of(L"\t\r\n", end + 1) - end - 1);
+    // The extension in a column of its own: the name is both. (A size or a date has a space in it.)
+    if (!second.empty() && second.size() <= 16 && second.find_first_of(L" <>") == std::wstring::npos && there(first + L"." + second)) return first + L"." + second;
+    if (there(first)) return first;
+    if (first.size() > 2 && first.front() == L'[' && first.back() == L']' && there(first.substr(1, first.size() - 2))) return first.substr(1, first.size() - 2);   // a folder
+    if (!first.empty() && first.back() == L':' && there(second)) return second;   // "Name:", and the name after it
+    for (size_t space = first.rfind(L' '); space != std::wstring::npos && space > 0; space = first.rfind(L' ', space - 1))
+        if (there(first.substr(0, space))) return first.substr(0, space);
+    return L"";
+}
+
+// The selection of the list that the view's Quick View belongs to: what it is like (`state`,
+// to tell when it changes: "" if there is nothing to show at once), and the lines that are selected.
+struct Selected {
+    std::wstring state;
+    HWND tc = nullptr, list = nullptr;
+    int side = 0;
+    long long count = 0;
+    std::vector<int> lines;
+};
+Selected LookAtSelection(HWND host) {
+    Selected s;
+    s.tc = TotalCommander();
+    if (!s.tc || !host) return s;
+    const LRESULT quick = SendMessageW(s.tc, WM_USER + 50, 1027, 0);   // 1: Quick View is the left panel, 2: the right one, 3: a window of its own
+    const HWND panel = (HWND)SendMessageW(s.tc, WM_USER + 50, 1028, 0);
+    if (quick < 1 || quick > 3 || !panel || !(panel == host || IsChild(panel, host))) return s;
+    s.side = quick == 1 ? 2 : quick == 2 ? 1 : (int)SendMessageW(s.tc, WM_USER + 50, 1000, 0);   // where the files are: the other list, or the active one
+    if (s.side != 1 && s.side != 2) return s;
+    s.count = (long long)SendMessageW(s.tc, WM_USER + 50, 1004 + s.side, 0);
+    s.list = (HWND)SendMessageW(s.tc, WM_USER + 50, s.side, 0);
+    if (s.count < 2 || !s.list) return s;
+    s.lines.resize((size_t)std::min<long long>(s.count, (long long)kMaxPictures));
+    const LRESULT got = SendMessageW(s.list, LB_GETSELITEMS, s.lines.size(), (LPARAM)s.lines.data());
+    s.lines.resize(got > 0 ? (size_t)got : 0);
+    if (s.lines.size() < 2) return s;
+    s.state = Format(L"%p %lld:", (void*)s.list, s.count);
+    for (int line : s.lines) s.state += Format(L" %d", line);
+    return s;
+}
+
+// The files of such a selection, if they are to be shown at once: all pictures, or all models,
+// each no larger than is read whole. Empty otherwise.
+std::vector<std::wstring> SelectedFiles(const Selected& s) {
+    std::vector<std::wstring> files;
+    if (s.state.empty()) return files;
+    const std::wstring folder = AskTotalCommander(s.tc, s.side == 1 ? "LP" : "RP");
+    const DWORD attributes = folder.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(Openable(folder).c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || folder.back() != L'\\') return files;   // not a folder on a disk: an archive, a server
+    bool pictures = false, models = false;
+    const ULONGLONG began = GetTickCount64();
+    for (int line : s.lines) {
+        // Each file is asked after on the disk, on the thread Total Commander works on: where
+        // that is slow (a share far away), the selection is left alone rather than waited for.
+        if (GetTickCount64() - began > 300) {
+            Log(L"the selection is not shown at once: looking at its files takes too long (%d of %d after %llu ms)", (int)files.size(), (int)s.lines.size(), GetTickCount64() - began);
+            return {};
+        }
+        const LRESULT length = SendMessageW(s.list, LB_GETTEXTLEN, line, 0);
+        if (length <= 0 || length > 8000) return {};
+        std::wstring text((size_t)length + 1, L'\0');
+        SendMessageW(s.list, LB_GETTEXT, line, (LPARAM)text.data());
+        text.resize(wcslen(text.c_str()));
+        const std::wstring path = folder + NameInLine(folder, text);
+        WIN32_FILE_ATTRIBUTE_DATA info = {};
+        if (path.size() == folder.size() || !GetFileAttributesExW(Openable(path).c_str(), GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            ((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) > G().cfg.maxImageBytes)
+            return {};
+        const bool picture = IsPicture(path.c_str()), model = !picture && IsModel(path.c_str());
+        pictures = pictures || picture;
+        models = models || model;
+        if ((!picture && !model) || (pictures && models)) return {};
+        if (files.size() < (pictures ? kMaxPictures : kMaxModels)) files.push_back(path);
+    }
+    return files;
+}
+
+void SendSelection(View& v) {
+    std::wstring files;
+    for (const std::wstring& path : v.selection) {
+        WIN32_FILE_ATTRIBUTE_DATA info = {};
+        GetFileAttributesExW(Openable(path).c_str(), GetFileExInfoStandard, &info);
+        files += (files.empty() ? L"" : L",") + Format(L"{\"size\":%llu,\"modified\":%lld,\"path\":", (ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow, UnixMs(info.ftLastWriteTime)) +
+                 Json(path) + L"}";
+    }
+    PostJson(v, Format(L"{\"type\":\"select\",\"id\":%d,\"total\":%lld,\"fit\":%ls,\"files\":[", v.loadId, v.selected, (v.flags & lcp_fittowindow) ? L"true" : L"false") + files + L"]}");
+}
+
+// Hands the page what the view is to show: the selection, or the file under the cursor.
+void SendShown(View& v) {
+    if (v.selection.empty()) SendLoad(v);
+    else SendSelection(v);
+}
+
+// Looks at the selection again; true if what the view is to show at once has changed. A change
+// counts once it has been seen twice (`now`: at once): while files are being selected one after
+// the other, not every step is shown.
+bool FindSelection(View& v, bool now) {
+    if (v.pinned) return false;
+    const Selected s = LookAtSelection(v.host);
+    if (s.state == v.chosen) return false;
+    if (!now && s.state != v.pending) {
+        v.pending = s.state;
+        return false;
+    }
+    v.chosen = s.state;
+    v.pending.clear();
+    std::vector<std::wstring> files = SelectedFiles(s);
+    if (files == v.selection) return false;
+    v.selection = std::move(files);
+    v.selected = s.count;
+    return true;
+}
+
+// Every quarter of a second, for the views that are on screen.
+void UpdateSelections() {
+    if (G().hosts.empty()) {
+        KillTimer(G().park, kSelectTimer);
+        return;
+    }
+    for (auto& [host, view] : G().hosts) {
+        if (!FindSelection(*view, false) || view->file.empty()) continue;
+        ++*view->epoch;
+        view->loadId = ++G().loadSeq;
+        if (view->selection.empty()) Log(L"show #%d %ls (nothing is selected to be shown at once any more)", view->loadId, view->file.c_str());
+        else Log(L"show #%d the selection: %d files, the first %ls", view->loadId, (int)view->selection.size(), view->selection.front().c_str());
+        SendShown(*view);
+    }
+}
+
 void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool binary, const Stamp& stamp) {
     v.binary = binary;
     v.file = PlainPath(file);
     if (PathIsDirectoryW(file) && v.file.back() != L'\\') v.file += L'\\';   // the page tells a folder by this
-    ++*v.epoch;
     v.size = size;
     v.stamp = IsLogFile(v.file) ? Stamp{} : stamp;
     v.flags = flags;
     G().lastFlags = flags;
-    v.loadId = ++G().loadSeq;
     v.crashed = false;
-    Log(L"show #%d %ls (flags %d)", v.loadId, v.file.c_str(), flags);
+    // Where several pictures or models are selected and shown at once, the file under the cursor
+    // waits until they no longer are (see UpdateSelections).
+    const bool chosen = !v.selection.empty();
+    if (!FindSelection(v, true) && chosen) {
+        Log(L"under the cursor: %ls (the selection stays on screen)", v.file.c_str());
+        return;
+    }
+    ++*v.epoch;
+    v.loadId = ++G().loadSeq;
+    if (v.selection.empty()) Log(L"show #%d %ls (flags %d)", v.loadId, v.file.c_str(), flags);
+    else Log(L"show #%d the selection: %d files, the first %ls", v.loadId, (int)v.selection.size(), v.selection.front().c_str());
     if (v.web && v.file.size() > 2 && v.file[1] == L':' && v.drives.find((wchar_t)towupper(v.file[0])) == std::wstring::npos && MapDrive(v, (wchar_t)towupper(v.file[0]))) {
         v.ready = false;   // the page asks for the file again when it is back
         v.web->Reload();
         return;
     }
     if (v.ready && ((flags & lcp_darkmode) != 0) != v.sentDark) SendInit(v);   // dark mode was switched
-    SendLoad(v);
+    SendShown(v);
 }
 
 View* FindView(HWND listWin) {
@@ -2166,6 +2389,87 @@ HBITMAP IconThumbnail(const wchar_t* file, int width, int height) {
     return picture;
 }
 
+// A picture file as a thumbnail: all of it, no larger than asked for and never enlarged. Total
+// Commander's own thumbnails of pictures leave out rows and columns to make them smaller, and
+// with them whatever is one pixel wide, such as a border; here every pixel counts for its part.
+// A photo is turned the way the file says it was taken. Null if Windows cannot read the file
+// (then Total Commander draws it as before).
+HBITMAP ImageThumbnail(const wchar_t* file, int width, int height) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);   // whoever asks for thumbnails may not have done so
+    HBITMAP bitmap = nullptr;
+    {
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICMetadataQueryReader> facts;
+        ComPtr<IWICFormatConverter> converter;
+        ComPtr<IWICBitmapScaler> scaler;
+        ComPtr<IWICBitmapFlipRotator> turner;
+        ComPtr<IWICBitmapSource> source;
+        WICPixelFormatGUID format = {};
+        UINT w = 0, h = 0;
+        if (OpenImage(file, wic, frame) && SUCCEEDED(frame->GetSize(&w, &h)) && w && h && w <= 65535 && h <= 65535 && SUCCEEDED(frame->GetPixelFormat(&format))) {
+            // How a photo is to be turned (Exif orientation, 1 to 8): a JPEG says so, and a TIFF.
+            WICBitmapTransformOptions turn = WICBitmapTransformRotate0;
+            if (SUCCEEDED(frame->GetMetadataQueryReader(&facts))) {
+                PROPVARIANT value;
+                PropVariantInit(&value);
+                if (SUCCEEDED(facts->GetMetadataByName(L"/app1/ifd/{ushort=274}", &value)) ||
+                    (HasExtension(file, {L".tif", L".tiff"}) && SUCCEEDED(facts->GetMetadataByName(L"/ifd/{ushort=274}", &value)))) {
+                    static const WICBitmapTransformOptions turns[] = {
+                        WICBitmapTransformRotate0, WICBitmapTransformRotate0, WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate180, WICBitmapTransformFlipVertical,
+                        (WICBitmapTransformOptions)(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal), WICBitmapTransformRotate90,
+                        (WICBitmapTransformOptions)(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal), WICBitmapTransformRotate270};
+                    if (value.vt == VT_UI2 && value.uiVal <= 8) turn = turns[value.uiVal];
+                }
+                PropVariantClear(&value);
+            }
+            const bool sideways = (turn & 3) == WICBitmapTransformRotate90 || (turn & 3) == WICBitmapTransformRotate270;
+            const UINT shownW = sideways ? h : w, shownH = sideways ? w : h;
+            const double scale = std::min(1.0, std::min((double)width / shownW, (double)height / shownH));
+            const UINT smallW = std::max(1u, (UINT)(shownW * scale + 0.5)), smallH = std::max(1u, (UINT)(shownH * scale + 0.5));
+            // Made smaller, then turned, then brought to the form of the bitmap (colour with its
+            // transparency worked in). Only a plain photo is made smaller first, which its codec
+            // does while reading; anything else must have its transparency worked in before, or
+            // what is see-through would colour its neighbours, and a picture of few colours must
+            // become one of all colours, or it could not be averaged at all.
+            const bool plain = format == GUID_WICPixelFormat24bppBGR || format == GUID_WICPixelFormat8bppGray;
+            bool ok = true;
+            source = frame;
+            auto convert = [&] {
+                converter.Reset();
+                ok = ok && SUCCEEDED(wic->CreateFormatConverter(&converter)) &&
+                     SUCCEEDED(converter->Initialize(source.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
+                if (ok) source = converter;
+            };
+            if (!plain) convert();
+            if (ok && scale < 1) {
+                ok = SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
+                     SUCCEEDED(scaler->Initialize(source.Get(), sideways ? smallH : smallW, sideways ? smallW : smallH, WICBitmapInterpolationModeFant));
+                if (ok) source = scaler;
+            }
+            if (ok && turn != WICBitmapTransformRotate0) {
+                ok = SUCCEEDED(wic->CreateBitmapFlipRotator(&turner)) && SUCCEEDED(turner->Initialize(source.Get(), turn));
+                if (ok) source = turner;
+            }
+            if (plain) convert();
+            BITMAPINFO info = {};
+            info.bmiHeader.biSize = sizeof(info.bmiHeader);
+            info.bmiHeader.biWidth = (LONG)smallW;
+            info.bmiHeader.biHeight = -(LONG)smallH;   // top down
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            void* pixels = nullptr;
+            if (ok) bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            if (bitmap && FAILED(source->CopyPixels(nullptr, smallW * 4, smallW * smallH * 4, (BYTE*)pixels))) {
+                DeleteObject(bitmap);
+                bitmap = nullptr;
+            }
+        }
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return bitmap;
+}
+
 // The thumbnail of a file. Every kind is to look like a file of its kind, not like the program
 // that happens to open it: a picture of what is in it where there is one (a model, an image, a
 // frame of a video), else a sheet of paper with the sign of the kind on it.
@@ -2184,6 +2488,13 @@ HBITMAP PreviewBitmap(const wchar_t* file, int width, int height) {
         if (IsZipArchive(file) || HasExtension(file, {L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".tbz2", L".xz", L".txz", L".zst", L".cab", L".iso", L".img",
                                                       L".xlsx", L".xlsm", L".xls", L".ods", L".odt", L".rtf"}))
             return nullptr;
+        // Pictures that Windows reads: all of them, with nothing left out (see ImageThumbnail).
+        if (HasExtension(file, {L".png", L".apng", L".jpg", L".jpeg", L".jfif", L".gif", L".bmp", L".webp", L".avif", L".tif", L".tiff", L".heic", L".heif", L".jxr", L".wdp"})) {
+            const ULONGLONG asked = GetTickCount64();
+            HBITMAP picture = ((ULONGLONG)info.nFileSizeHigh << 32 | info.nFileSizeLow) <= G().cfg.maxImageBytes ? ImageThumbnail(file, std::min(width, 1024), std::min(height, 1024)) : nullptr;
+            Log(L"thumbnail of %ls, %dx%d: %ls after %llu ms (the picture itself)", file, width, height, picture ? L"drawn" : L"none", GetTickCount64() - asked);
+            return picture;
+        }
         const bool pictured = IsMedia(file) || IsOtherVideo(file) || HasExtension(file, {L".pdf", L".wma", L".mid", L".midi"});
         if (pictured) {
             if (HBITMAP picture = ShellPicture(file, std::min(width, 1024), std::min(height, 1024), false)) return picture;
@@ -2261,6 +2572,7 @@ EXPORT HWND __stdcall ListLoadW(HWND parent, WCHAR* file, int flags) {
     ShowFile(*v, path.c_str(), size, flags, binary, stamp);
     if (!reused) CreateWebView(v);
     SetTimer(G().park, kWarmTimer, 1000, nullptr);   // have another view ready for the next window
+    SetTimer(G().park, kSelectTimer, 250, nullptr);
     return hwnd;
 }
 
@@ -2366,6 +2678,27 @@ EXPORT int __stdcall TcvDebugEval(HWND listWin, const wchar_t* script, void(__st
                     return S_OK;
                 }).Get());
     return SUCCEEDED(hr) ? LISTPLUGIN_OK : LISTPLUGIN_ERROR;
+}
+
+// Not part of the lister interface: lets the test harness say which files are selected (their
+// paths with "|" between them; none: what Total Commander says counts again).
+EXPORT int __stdcall TcvDebugSelect(HWND listWin, const wchar_t* paths) {
+    View* v = FindView(listWin);
+    if (!v) return LISTPLUGIN_ERROR;
+    v->selection.clear();
+    for (const wchar_t* at = paths; at && *at;) {
+        const wchar_t* bar = wcschr(at, L'|');
+        v->selection.emplace_back(at, bar ? (size_t)(bar - at) : wcslen(at));
+        at = bar ? bar + 1 : nullptr;
+    }
+    v->pinned = !v->selection.empty();
+    v->selected = (long long)v->selection.size();
+    v->chosen.clear();
+    v->pending.clear();
+    ++*v->epoch;
+    v->loadId = ++G().loadSeq;
+    SendShown(*v);
+    return LISTPLUGIN_OK;
 }
 
 extern "C" BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {

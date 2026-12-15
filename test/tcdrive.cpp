@@ -13,6 +13,7 @@
 //   crop:<file.png>,<x>,<y>,<w>,<h>[,<zoom>]   screenshot of a part of it, optionally magnified
 //   tree             print the window tree (class, text, position relative to the main window)
 //   pixel:<x>,<y>    print the colour at a point of the main window
+//   panel            print what Total Commander says about its file lists (items, selection, cursor) and their lines
 //   brightest:<x>,<y>,<w>,<h>  /  darkest:...   the lightest / darkest colour in a region
 //   find:<text>      print the window whose text contains <text>
 //   settext:<text>|<new text>   WM_SETTEXT to that window
@@ -26,6 +27,18 @@
 
 static DWORD g_pid;
 static HWND g_main;
+static HWND g_receiver;        // gets Total Commander's answers to WM_COPYDATA questions
+static std::wstring g_answer;
+
+static LRESULT CALLBACK ReceiverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COPYDATA) {
+        const COPYDATASTRUCT* data = (const COPYDATASTRUCT*)lp;
+        if (data && data->dwData == 'R' + 256 * 'W' && data->lpData) g_answer.assign((const wchar_t*)data->lpData, data->cbData / sizeof(wchar_t));
+        while (!g_answer.empty() && !g_answer.back()) g_answer.pop_back();
+        return 1;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
 
 static void Print(const std::wstring& s) {
     int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
@@ -124,6 +137,13 @@ int wmain(int argc, wchar_t** argv) {
     Gdiplus::GdiplusStartupInput gdiplusInput;
     ULONG_PTR gdiplus;
     Gdiplus::GdiplusStartup(&gdiplus, &gdiplusInput, nullptr);
+
+    WNDCLASSW receiver = {};
+    receiver.lpfnWndProc = ReceiverProc;
+    receiver.hInstance = GetModuleHandleW(nullptr);
+    receiver.lpszClassName = L"TCDriveReceiver";
+    RegisterClassW(&receiver);
+    g_receiver = CreateWindowExW(0, receiver.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, receiver.hInstance, nullptr);
 
     std::wstring commandLine = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2];
     STARTUPINFOW si = {sizeof(si)};
@@ -261,6 +281,37 @@ int wmain(int argc, wchar_t** argv) {
             wchar_t buf[64];
             swprintf(buf, 64, L"  #%02x%02x%02x", GetRValue(best), GetGValue(best), GetBValue(best));
             Print(buf);
+        } else if (name == L"panel") {   // what Total Commander says about its file lists, and what the lists say themselves
+            auto ask = [](WPARAM what) { return (long long)SendMessageW(g_main, WM_USER + 50, what, 0); };
+            // Asks with WM_COPYDATA ('G'): the answer comes as WM_COPYDATA to the window named in wParam, while this call waits.
+            auto tell = [](const char* what) {
+                g_answer.clear();
+                COPYDATASTRUCT data = {'G' + 256 * 'W', (DWORD)strlen(what), (void*)what};
+                SendMessageW(g_main, WM_COPYDATA, (WPARAM)g_receiver, (LPARAM)&data);
+                return g_answer;
+            };
+            Print(L"  active panel " + std::to_wstring(ask(1000)) + L", quick view " + std::to_wstring(ask(1027)) + L" (window " + std::to_wstring(ask(1028)) +
+                  L"), source path \"" + tell("SP") + L"\", under the cursor \"" + tell("SN") + L"\"");
+            for (int side = 1; side <= 2; side++) {
+                HWND list = (HWND)ask(side);
+                wchar_t cls[64] = L"";
+                GetClassNameW(list, cls, 64);
+                Print(std::wstring(side == 1 ? L"  left: " : L"  right: ") + cls + L", path \"" + tell(side == 1 ? "LP" : "RP") + L"\", items " + std::to_wstring(ask(1000 + side)) +
+                      L", selected " + std::to_wstring(ask(1004 + side)) + L" (files " + std::to_wstring(ask(1018 + side)) + L", folders " + std::to_wstring(ask(1016 + side)) +
+                      L"), cursor at " + std::to_wstring(ask(1006 + side)) + L", first item " + std::to_wstring(ask(1008 + side)) + L", first file " + std::to_wstring(ask(1010 + side)) +
+                      L", kind of list " + std::to_wstring(ask(1020 + side)) + L", view " + std::to_wstring(ask(1014 + side)) +
+                      L"; the list itself: count " + std::to_wstring(SendMessageW(list, LB_GETCOUNT, 0, 0)) + L", selected " + std::to_wstring(SendMessageW(list, LB_GETSELCOUNT, 0, 0)) +
+                      L", caret " + std::to_wstring(SendMessageW(list, LB_GETCARETINDEX, 0, 0)));
+                const int count = (int)SendMessageW(list, LB_GETCOUNT, 0, 0);
+                for (int item = 0; item < count && item < 40; item++) {
+                    wchar_t text[2048] = L"";
+                    const LRESULT length = SendMessageW(list, LB_GETTEXTLEN, item, 0);
+                    if (length >= 0 && length < 2000) SendMessageW(list, LB_GETTEXT, item, (LPARAM)text);
+                    std::wstring shown = text;
+                    for (wchar_t& c : shown) c = c == L'\t' ? L'\x2192' : c == L'\r' ? L'\x2190' : c == L'\n' ? L'\x2193' : c;   // to see the delimiters
+                    Print(L"    " + std::to_wstring(item) + (SendMessageW(list, LB_GETSEL, item, 0) > 0 ? L" * " : L"   ") + L"[" + shown + L"]");
+                }
+            }
         } else if (name == L"tree") {
             Print(Describe(g_main));
             Tree(g_main, 1);
