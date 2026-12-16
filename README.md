@@ -424,15 +424,22 @@ in such a scene.
 This is for selections that are all pictures or all models: up to 400 pictures or 24 models, of
 a larger selection the first. Any other selection (other kinds of file, a mix, folders, files
 in an archive or on a server) leaves Quick View to the file under the cursor, as ever:
-selecting files to copy them does not take the preview away. While a selection is shown,
-moving the cursor changes nothing; when it ends, the file under the cursor is back. Lister (F3)
-shows one file.
+selecting files to copy them does not take the preview away. Lister (F3) shows one file.
+
+The cursor still shows single files. Moving it to another file (with the arrow keys, or with
+a click) shows that file alone again, though the others are still selected; as soon as the
+selection changes (a file more, a file less), all of it is shown again. Selecting moves the
+cursor too (Insert goes down a line, a click with Ctrl goes to the file), which is not taken
+for moving it: what is shown then is the selection. When nothing is selected any more, the
+file under the cursor is shown.
 
 Total Commander tells a lister plugin nothing about what is selected, so the plugin asks: Total
 Commander says where Quick View is and how many files are selected (`WM_USER+50`, see its
 history.txt), and its file lists answer what any list box answers (which lines are selected,
 and what they say). It looks four times a second while a view is open, and takes a change for
 one when it has seen it twice, so that not every step of a selection being made is shown.
+Whether the cursor was moved by itself is told from the line it is on: the one that the last
+change of the selection left it on, or another.
 
 ## A file that changes
 

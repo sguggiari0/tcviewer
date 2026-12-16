@@ -7,6 +7,9 @@
 #   - a picture that is added leaves the ones on the sheet as they are; one that cannot be
 #     read has its place and is counted
 #   - several models stand in one scene, each with its name over it, all of them in view
+#   - a file that the cursor comes to by selecting leaves the selection on screen; one that it
+#     comes to by being moved is shown alone, though the others are still selected, until the
+#     selection changes
 #   - when the selection ends, the file under the cursor is shown again
 # What Total Commander itself says about a selection is tried in a real one: see the README.
 cd "$(dirname "$0")/.."
@@ -40,11 +43,15 @@ out=$(bash test/run.sh 'size:900,640' \
     "select:$I\\sample.png|$I\\sample.jpg|$I\\transparent.png|$I\\animated.gif|$I\\icon.ico|$I\\sample.webp|$B\\broken.png" "$selected" \
     "eval:'more '+(window.__tile===tcv.tiles.items[0].element?'kept ':'MADE ANEW ')+tcv.tiles.items.filter(i=>i.missing).length+' '+$sheet" \
     "$(choose Zoom)" "eval:'again '+tcv.state.scale+' '+document.getElementById('st-zoom').textContent" \
-    'select:' "$(shown sample.jpg)" "eval:'single '+tcv.state.pane+' '+tcv.state.kind+' '+(tcv.tiles?'SHEET':'none')" "$mark" \
+    'caret:4' "next:$I\\sample.webp" "$(shown sample.webp)" "eval:'aside '+tcv.state.pane+' '+tcv.state.kind+' '+(tcv.tiles?'SHEET':'none')" "$mark" \
+    "select:$I\\sample.png|$I\\sample.jpg|$I\\transparent.png|$I\\animated.gif|$I\\icon.ico|$I\\sample.webp" "$selected" "eval:'shown '+tcv.state.pane+' '+tcv.tiles.items.length" \
+    'select:' "$(shown sample.webp)" "eval:'single '+tcv.state.pane+' '+tcv.state.kind+' '+(tcv.tiles?'SHEET':'none')" "$mark" \
     "select:$M\\scene.glb|$M\\scene.stl|$M\\rigged.gltf" "$selected&&!!tcv.model" "eval:'models '+$scene" "$mark" \
     "select:$M\\rigged.gltf|$M\\gltf-separate\\scene.gltf" "$selected&&!!tcv.model" "eval:'scale '+$scene" \
     "next:$M\\scene.obj" 'wait:300' "eval:'cursor '+tcv.state.kind+' '+tcv.state.name" \
-    'select:' "$(shown scene.obj)&&!!tcv.model" "eval:'model '+tcv.state.pane+' '+tcv.state.kind+' '+(tcv.model.labels?'NAMES':'none')" \
+    'caret:9' "next:$M\\scene.stl" "$(shown scene.stl)&&!!tcv.model" "eval:'moved '+tcv.state.kind+' '+tcv.state.name+' '+(tcv.model.labels?'NAMES':'alone')" "$mark" \
+    "select:$M\\rigged.gltf|$M\\gltf-separate\\scene.gltf|$M\\scene.glb" "$selected&&!!tcv.model" "eval:'changed '+tcv.state.kind+' '+tcv.state.name" \
+    'select:' "$(shown scene.stl)&&!!tcv.model" "eval:'model '+tcv.state.pane+' '+tcv.state.kind+' '+(tcv.model.labels?'NAMES':'none')" \
     close 2>&1)
 
 values=$(echo "$out" | sed -n 's/^  = "\(.*\)"$/\1/p')
@@ -59,10 +66,14 @@ check zoom "tiles Pictures 5 alike apart beyond zoom 100% 5 pictures"           
 check fit "tiles Pictures 5 alike apart inview fit 55% 5 pictures"               # fitted: all of them in view, still as large to each other
 check more "kept 1 tiles Pictures 7 alike apart inview fit 41% 7 pictures, 1 cannot be shown"   # two more, one of them no picture
 check again "zoom 100%"
+check aside "image image none"                                                    # the cursor is moved to another file: that one, alone, though seven are selected
+check shown "tiles 6"                                                             # the selection changes: all of it again
 check single "image image none"                                                   # nothing is selected any more: the file under the cursor
 check models "model Models scene.glb+scene.stl+rigged.gltf inview 3 models (not to scale)"   # an STL does not say how large it is
 check scale "model Models rigged+scene inview 2 models"                           # both in meters: as large as they are; of one format: named without it
-check cursor "selection 2 models"                                                 # the cursor moves on: the selection stays on screen
+check cursor "selection 2 models"                                                 # the file that selecting left the cursor on is asked for: the selection stays on screen
+check moved "model scene.stl alone"                                               # the cursor is moved from there: the model it comes to, alone
+check changed "selection 3 models"                                                # one more is selected: all of them
 check model "model model none"
 echo "$out" | grep -E "TIMEOUT|^ *[0-9]+  page: .*error" && fail=1
 [ $fail = 0 ] && echo PASS || echo FAIL

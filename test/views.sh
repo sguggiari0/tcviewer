@@ -95,7 +95,8 @@ check over "zoom Zoom 200% 90,70"     # also with another kind of file in betwee
 check reopened "zoom Zoom 200% 0,0"   # the view was closed: the zoom is the setting, the place begins afresh
 check fitted fit
 byhand=$(echo "$out" | sed -n 's/^byhand //p')
-case "$byhand" in "zoom Fit 100% "*) echo "ok   byhand        $byhand" ;; *) echo "FAIL byhand        ${byhand:-nothing} (expected zoom Fit 100% ...)"; fail=1 ;; esac   # zoomed into by hand: the sizing chosen stays
+# (Two steps larger than fitted: which zoom that is depends on the scaling of the screen the test runs on.)
+case "$byhand" in "zoom Fit "[0-9]*"% "*) echo "ok   byhand        $byhand" ;; *) echo "FAIL byhand        ${byhand:-nothing} (expected zoom Fit ...% ...)"; fail=1 ;; esac   # zoomed into by hand: the sizing chosen stays
 check other "$byhand"                 # the next picture is looked at the same way
 check home fit                        # a click on the percentage: fitted again
 check again fit                       # and so are the pictures that follow

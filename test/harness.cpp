@@ -21,6 +21,8 @@
 //   cdp:<method>         DevTools protocol method, e.g. Page.crash
 //   detect               print the detect string
 //   select:<file>|<file>...   say that these files are selected (none: that nothing is)
+//   caret:<line>              say which line of the file list the cursor is on (selecting leaves it where it is said to be;
+//                             a file that is asked for with the cursor on another line was come to by moving the cursor)
 //   thumb:<file>,<w>,<h>      the thumbnail of a file (ListGetPreviewBitmapW): its size, the colours at its edges, and what of it is drawn on
 #include <windows.h>
 #include <gdiplus.h>
@@ -38,6 +40,7 @@ typedef int(__stdcall* ListSearchTextWFn)(HWND, WCHAR*, int);
 typedef void(__stdcall* ListGetDetectStringFn)(char*, int);
 typedef int(__stdcall* TcvDebugEvalFn)(HWND, const wchar_t*, void(__stdcall*)(const wchar_t*));
 typedef int(__stdcall* TcvDebugSelectFn)(HWND, const wchar_t*);
+typedef void(__stdcall* TcvDebugCaretFn)(int);
 typedef HBITMAP(__stdcall* ListGetPreviewBitmapWFn)(WCHAR*, int, int, char*, int);
 
 static HMODULE g_plugin;
@@ -206,6 +209,8 @@ static void Run(const std::wstring& action) {
     } else if (name == L"select") {
         int r = g_list ? Fn<TcvDebugSelectFn>("TcvDebugSelect")(g_list, arg.c_str()) : -1;
         Print(L"  result " + std::to_wstring(r));
+    } else if (name == L"caret") {
+        Fn<TcvDebugCaretFn>("TcvDebugCaret")(_wtoi(arg.c_str()));
     } else if (name == L"thumb") {
         // thumb:<file>,<w>,<h>: the last two commas divide (a file name may have commas)
         const size_t second = arg.rfind(L','), first = second == std::wstring::npos ? second : arg.rfind(L',', second - 1);

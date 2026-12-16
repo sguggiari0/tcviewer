@@ -236,6 +236,7 @@ struct View {
     long long selected = 0;
     std::wstring chosen, pending;
     bool pinned = false;
+    int caret = -1;         // the line the cursor was on when the selection became what it is (see ShowFile)
     bool resting = false;   // its window is closed for one file only, in a Quick View that stays open (see ListCloseWindow)
     int flags = 0;
     int loadId = 0;
@@ -1873,14 +1874,17 @@ std::wstring NameInLine(const std::wstring& folder, const std::wstring& line) {
 }
 
 // The selection of the list that the view's Quick View belongs to: what it is like (`state`,
-// to tell when it changes: "" if there is nothing to show at once), and the lines that are selected.
+// to tell when it changes: "" if there is nothing to show at once), the lines that are
+// selected, and the line the cursor is on (-1: not known).
 struct Selected {
     std::wstring state;
     HWND tc = nullptr, list = nullptr;
     int side = 0;
     long long count = 0;
     std::vector<int> lines;
+    int caret = -1;
 };
+int g_debugCaret = -1;   // the line the cursor is on, as the test harness says it (see TcvDebugCaret)
 Selected LookAtSelection(HWND host) {
     Selected s;
     s.tc = TotalCommander();
@@ -1890,6 +1894,7 @@ Selected LookAtSelection(HWND host) {
     if (quick < 1 || quick > 3 || !panel || !(panel == host || IsChild(panel, host))) return s;
     s.side = quick == 1 ? 2 : quick == 2 ? 1 : (int)SendMessageW(s.tc, WM_USER + 50, 1000, 0);   // where the files are: the other list, or the active one
     if (s.side != 1 && s.side != 2) return s;
+    s.caret = (int)SendMessageW(s.tc, WM_USER + 50, 1006 + s.side, 0);
     s.count = (long long)SendMessageW(s.tc, WM_USER + 50, 1004 + s.side, 0);
     s.list = (HWND)SendMessageW(s.tc, WM_USER + 50, s.side, 0);
     if (s.count < 2 || !s.list) return s;
@@ -1957,10 +1962,12 @@ void SendShown(View& v) {
 
 // Looks at the selection again; true if what the view is to show at once has changed. A change
 // counts once it has been seen twice (`now`: at once): while files are being selected one after
-// the other, not every step is shown.
-bool FindSelection(View& v, bool now) {
+// the other, not every step is shown. caret: where the cursor is.
+bool FindSelection(View& v, bool now, int* caret = nullptr) {
+    if (caret) *caret = g_debugCaret;
     if (v.pinned) return false;
     const Selected s = LookAtSelection(v.host);
+    if (caret && s.tc) *caret = s.caret;
     if (s.state == v.chosen) return false;
     if (!now && s.state != v.pending) {
         v.pending = s.state;
@@ -1968,6 +1975,7 @@ bool FindSelection(View& v, bool now) {
     }
     v.chosen = s.state;
     v.pending.clear();
+    v.caret = s.caret;   // where selecting has left the cursor (see ShowFile)
     std::vector<std::wstring> files = SelectedFiles(s);
     if (files == v.selection) return false;
     v.selection = std::move(files);
@@ -2000,12 +2008,23 @@ void ShowFile(View& v, const wchar_t* file, ULONGLONG size, int flags, bool bina
     v.flags = flags;
     G().lastFlags = flags;
     v.crashed = false;
-    // Where several pictures or models are selected and shown at once, the file under the cursor
-    // waits until they no longer are (see UpdateSelections).
+    // Where several pictures or models are selected and shown at once, there are two ways a file
+    // comes to be under the cursor. Selecting moves the cursor too (Insert goes down a line, a
+    // click with Ctrl goes to the file): Total Commander then asks for the file the cursor has
+    // come to, and what is shown is still the selection. Or the cursor is moved by itself, with
+    // the selection as it is: then the file it comes to is shown, alone, though the others are
+    // still selected; they are shown at once again when the selection changes (see
+    // UpdateSelections). The two are told apart by where the cursor is: on the line that the
+    // last change of the selection left it on, or on another.
     const bool chosen = !v.selection.empty();
-    if (!FindSelection(v, true) && chosen) {
-        Log(L"under the cursor: %ls (the selection stays on screen)", v.file.c_str());
-        return;
+    int caret = -1;
+    if (!FindSelection(v, true, &caret) && chosen) {
+        if (caret == v.caret) {
+            Log(L"under the cursor: %ls (the selection stays on screen)", v.file.c_str());
+            return;
+        }
+        Log(L"the cursor has moved on: %d files are still selected, and not shown at once until that changes", (int)v.selection.size());
+        v.selection.clear();
     }
     ++*v.epoch;
     v.loadId = ++G().loadSeq;
@@ -2708,10 +2727,17 @@ EXPORT int __stdcall TcvDebugSelect(HWND listWin, const wchar_t* paths) {
     v->selected = (long long)v->selection.size();
     v->chosen.clear();
     v->pending.clear();
+    v->caret = g_debugCaret;   // (selecting has left the cursor where it is said to be)
     ++*v->epoch;
     v->loadId = ++G().loadSeq;
     SendShown(*v);
     return LISTPLUGIN_OK;
+}
+
+// Not part of the lister interface either: lets the test harness say which line of the file
+// list the cursor is on (Total Commander is asked where there is one).
+EXPORT void __stdcall TcvDebugCaret(int line) {
+    g_debugCaret = line;
 }
 
 extern "C" BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
